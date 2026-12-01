@@ -113,7 +113,24 @@ public:
   const ConvKey& key() const { return _key; }
 
   void key(char c) override {
+#if BOARD_KEYS_ONLY
+    // Nothing but keys here: Enter on an empty message opens emoji + replies (or a picked
+    // message's actions), and with "enter sends at once" off a draft takes a second Enter.
+    if (c == '\n') {
+      if (!_compose.length()) { press(); return; }
+      if (!ui_settings.enterSends && (!_enterArmed || millis() - _enterArmed > 3000)) {
+        _enterArmed = millis() | 1;
+        nav.toast("enter again to send");
+        return;
+      }
+      _enterArmed = 0;
+      send();
+      return;
+    }
+    _enterArmed = 0;
+#else
     if (c == '\n') { send(); return; }
+#endif
     if ((uint8_t)c < 0x20 || (uint8_t)c > 0x7E) return;
     if ((int)_compose.length() >= maxLen()) return;
     _compose += c;
@@ -563,6 +580,7 @@ private:
       drawUtf8(g, ph, x + 12, ty, w - 180);
       g.setFont(&fonts::Font2);
       const char* hint = BOARD_HAS_TOUCH ? (_sel >= 0 ? "tap: actions" : "tap: emoji + replies")
+                       : BOARD_KEYS_ONLY ? (_sel >= 0 ? "enter: actions" : "enter: emoji + replies")
                                          : (_sel >= 0 ? "press: actions" : "press: emoji + replies");
       g.drawString(hint, x + w - 12 - g.textWidth(hint), smallY);
       if (_sel < 0 && _caret) g.fillRect(x + 10, ty + 1, 2, caretH, t.green);
@@ -589,7 +607,7 @@ private:
   ConvKey _key;
   uint32_t _ids[MAX_IDS];
   int _n = 0, _sel = -1;
-  uint32_t _gen = 0, _blinkAt = 0;
+  uint32_t _gen = 0, _blinkAt = 0, _enterArmed = 0;
   bool _caret = true;
   String _compose;
   // Where each message was drawn, for touch; and the drag not yet a whole step.

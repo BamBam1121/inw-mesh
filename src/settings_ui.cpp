@@ -981,6 +981,9 @@ static void messagesMenu() {
              [](int d) { const int now = ui_settings.chatText <= 2 ? ui_settings.chatText : 0;
                           ui_settings.chatText = (uint8_t)constrain(now + d, 0, 2); markUiDirty(); });
   tg(*m, "ignore 1-character posts", &ui_settings.ignoreOneChar);
+#if BOARD_KEYS_ONLY
+  tg(*m, "enter sends at once", &ui_settings.enterSends);
+#endif
   tg(*m, "distances in miles", &ui_settings.miles);
   m->submenu("quick replies", [] { quickRepliesMenu(); });
   m->info("stored", []() -> String { return String(history.size()) + " / " + String(History::CAP); });

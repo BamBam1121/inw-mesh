@@ -41,6 +41,9 @@ def table():
         _entry("app0", 0, 0x10, APP_OFF, APP_SIZE),
         _entry("squatch", 1, 0x82, DATA_OFF, DATA_SIZE),
         _entry("app1", 0, 0x11, DATA_OFF + DATA_SIZE, APP_SIZE),
+        # where a crash leaves its dump, as in partitions_inw.csv: without it a crash
+        # report had nothing to go on
+        _entry("coredump", 1, 0x03, 0xFF0000, 0x10000),
     ]
     body = b"".join(rows)
     return (body + b"\xeb\xeb" + b"\xff" * 14 + hashlib.md5(body).digest()).ljust(0xC00, b"\xff")

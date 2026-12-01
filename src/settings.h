@@ -99,6 +99,7 @@ struct UiSettings {
   uint8_t  mapNodes      = 0;         // map: 0 every node with a position, 1 only favourites, 2 none (GitHub #10)
   uint8_t  gpsBaud       = 0;         // GPS serial speed: 0 auto, else Gps::speed(gpsBaud - 1) (GitHub #11)
   uint8_t  chatText      = 0;         // chat message text: 0 normal, 1 large, 2 extra large (GitHub #14)
+  bool     enterSends    = true;      // off: Enter must be pressed twice to send (the M9's small keys)
 
   void load();
   void save();
