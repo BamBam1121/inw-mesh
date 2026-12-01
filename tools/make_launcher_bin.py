@@ -46,6 +46,7 @@ def table():
         entry("app0", 0, 0x10, APP_OFF, APP_SIZE),
         entry("squatch", 1, 0x82, DATA_OFF, DATA_SIZE),
         entry("app1", 0, 0x11, DATA_OFF + DATA_SIZE, APP_SIZE),
+        entry("coredump", 1, 0x03, 0xFF0000, 0x10000),   # crash dumps, as in partitions_inw.csv
     ]
     body = b"".join(rows)
     md5 = b"\xeb\xeb" + b"\xff" * 14 + hashlib.md5(body).digest()
