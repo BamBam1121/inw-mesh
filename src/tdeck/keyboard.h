@@ -73,6 +73,14 @@ public:
         _w->write(0x01);
         _w->write(duty);
         if (_w->endTransmission() == 0) { _bl = duty; _blSent = true; }
+        // LilyGo's keyboard firmware: 0x01 sets the light now, 0x02 the level alt+B
+        // turns it on at. Send both so alt+B uses the Settings level too.
+        if (duty && duty != _altB) {
+            _w->beginTransmission(ADDR);
+            _w->write(0x02);
+            _w->write(duty);
+            if (_w->endTransmission() == 0) _altB = duty;
+        }
     }
 
 private:
@@ -93,5 +101,6 @@ private:
     uint32_t _lastPoll = 0;
     uint8_t  _bl = 0;
     bool     _blSent = false;
+    uint8_t  _altB = 0;
     uint8_t  _last = 0;
 };

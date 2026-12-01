@@ -1369,7 +1369,11 @@ void TextPageView::tick() {
         bool first = true;
         while (g.textWidth(line) > maxW) {
           int cut = -1;
-          for (int i = line.indexOf(' ', 1); i > 0; i = line.indexOf(' ', i + 1)) {
+          // break only after the first word: a cut inside the indent left the same
+          // line to wrap forever, growing the list until memory ran out (1.2.7 crash)
+          int from = 0;
+          while (from < (int)line.length() && line[from] == ' ') from++;
+          for (int i = line.indexOf(' ', from + 1); i > 0; i = line.indexOf(' ', i + 1)) {
             if (g.textWidth(line.substring(0, i)) > maxW) break;
             cut = i;
           }
