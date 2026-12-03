@@ -15,6 +15,15 @@
 #   changes join it. It was 6 h while saves froze the UI, which is how contacts
 #   heard since the last save got lost to resets; with background writes it is
 #   2 minutes. app::reboot(), flash mode and the USB "save" flush it.
+#
+# BaseChatMesh.cpp
+#   An incoming DM, ack or path return names its sender by one byte of their key.
+#   searchPeersByHash() kept only the first 8 contacts (MAX_SEARCH_RESULTS) with
+#   that byte, in table order, and only those are tried. With 2000 contacts that
+#   is ~8 per byte, so a contact added recently (end of the table) was never tried
+#   and its DMs, acks and paths were dropped without a trace. Now every match is
+#   kept (up to INW_PEER_MATCHES) and favourites and the most recently heard go
+#   first, so the right one is usually the first one tried. See patch_basechatmesh.
 
 import os
 import re
@@ -632,6 +641,63 @@ def patch_radiolib_wrappers(src):
     return src.replace(marker, hooks + marker)
 
 
+INW_PEER_MATCHES = 64   # 2000 contacts / 256 key bytes = ~8 per byte; 64 is far past any real tail
+
+PEER_SEARCH = r'''// --- INW: every same-byte contact is a candidate, best first (tools/patch_meshcore.py) ---
+// A DM/ack/path names its sender by one key byte. Stock MeshCore kept the first
+// 8 contacts with that byte, in table order, so with ~2000
+// contacts a recently added one was never tried and its messages were dropped.
+// Mesh::onRecvPacket tries the list in order and stops at the first whose secret
+// checks out, so favourites and the most recently heard (lastmod, our clock) go
+// first: the sender is nearly always tried first, which keeps the cost (one
+// key exchange per contact per boot, cached in ContactInfo, plus a MAC check
+// per try) and the chance of a 2-byte MAC matching the wrong contact low.
+#define INW_PEER_MATCHES %d
+static int inw_peer_matches[INW_PEER_MATCHES];   // contact indexes, best first
+
+static bool inwPeerBefore(const ContactInfo& a, const ContactInfo& b) {
+  bool fa = (a.flags & 0x01) != 0, fb = (b.flags & 0x01) != 0;   // 0x01 = favourite
+  if (fa != fb) return fa;
+  return a.lastmod > b.lastmod;
+}
+
+static int inwPeerSlot(int idx) {
+  return (idx >= 0 && idx < INW_PEER_MATCHES) ? inw_peer_matches[idx] : -1;
+}
+
+int BaseChatMesh::searchPeersByHash(const uint8_t* hash) {
+  int n = 0;
+  for (int i = 0; i < num_contacts; i++) {
+    if (!contacts[i].id.isHashMatch(hash)) continue;
+    int at = n;   // sorted insert; ties keep table order
+    while (at > 0 && inwPeerBefore(contacts[i], contacts[inw_peer_matches[at - 1]])) at--;
+    if (at >= INW_PEER_MATCHES) continue;   // full, and worse than every kept one
+    int last = (n < INW_PEER_MATCHES) ? n++ : INW_PEER_MATCHES - 1;   // full: the worst drops off
+    for (int k = last; k > at; k--) inw_peer_matches[k] = inw_peer_matches[k - 1];
+    inw_peer_matches[at] = i;
+  }
+  return n;
+}
+''' % INW_PEER_MATCHES
+
+
+def patch_basechatmesh(src):
+    # See the BaseChatMesh.cpp note at the top. matching_peer_indexes is a private
+    # array of MAX_SEARCH_RESULTS (8) in BaseChatMesh.h, which a build middleware
+    # can't resize (headers aren't build nodes), so the .cpp keeps its own list.
+    # Every use of the old array is in this file; the patch fails loudly if not.
+    pat = re.compile(r"int BaseChatMesh::searchPeersByHash\(const uint8_t\* hash\) \{\n"
+                     r".*?\n\}\n", re.S)
+    if len(pat.findall(src)) != 1 or "MAX_SEARCH_RESULTS" not in pat.search(src).group(0):
+        raise SystemExit("patch_meshcore.py: BaseChatMesh::searchPeersByHash changed upstream, patch did not apply")
+    src = pat.sub(lambda m: PEER_SEARCH, src)
+    uses = re.findall(r"matching_peer_indexes\[(\w+)\]", src)
+    if sorted(uses) != ["peer_idx", "sender_idx", "sender_idx"]:
+        raise SystemExit("patch_meshcore.py: BaseChatMesh uses of matching_peer_indexes changed upstream (%r), patch did not apply" % uses)
+    src = re.sub(r"matching_peer_indexes\[(\w+)\]", r"inwPeerSlot(\1)", src)
+    return src
+
+
 def make_middleware(fname, fn):
     def middleware(env, node):
         src_path = node.srcnode().get_abspath()
@@ -650,3 +716,4 @@ def make_middleware(fname, fn):
 env.AddBuildMiddleware(make_middleware("DataStore.cpp", patch_datastore), "*/companion_radio/DataStore.cpp")  # noqa: F821
 env.AddBuildMiddleware(make_middleware("MyMesh.cpp", patch_mymesh), "*/companion_radio/MyMesh.cpp")  # noqa: F821
 env.AddBuildMiddleware(make_middleware("RadioLibWrappers.cpp", patch_radiolib_wrappers), "*/radiolib/RadioLibWrappers.cpp")  # noqa: F821
+env.AddBuildMiddleware(make_middleware("BaseChatMesh.cpp", patch_basechatmesh), "*/helpers/BaseChatMesh.cpp")  # noqa: F821
