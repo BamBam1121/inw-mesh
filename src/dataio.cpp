@@ -635,6 +635,8 @@ void importBeforeNode(char* report, size_t cap) {
   // Anything missing or odd falls through to the full restore below, unchanged.
   long szContacts = -1, szChannels = -1, szPrefs = -1, szHist = -1, szId = -1;
   bool leftovers = false;
+  char sideTmp[4][40];
+  int nSide = 0;
   const uint32_t t0 = millis();
   {
     File root = SPIFFS.open("/");
@@ -647,8 +649,27 @@ void importBeforeNode(char* report, size_t cap) {
       else if (!strcmp(p, "/prefs.json")) szPrefs = sz;
       else if (!strcmp(p, "/hist.log")) szHist = sz;
       else if (!strcmp(p, "/identity/_main.id")) szId = sz;
-      else if (strstr(p, ".tmp")) leftovers = true;
+      else if (strstr(p, ".tmp")) {
+        // A history side file (read marks, routes, regions) left half-swapped by the
+        // background writer is not damage: it used to force the full restore check on
+        // EVERY boot (~4 s on a T-Deck with 2000 contacts, 2026-12-03). Settle it here:
+        // the old copy still there = the new one never landed, drop it; old copy gone =
+        // the writer had finished it and only the rename was missed, swap it in.
+        // These files are only written after history.begin(), so nothing is mid-write.
+        const bool side = !strncmp(p, "/hist_", 6) || !strcmp(p, "/regions.bin.tmp") || !strcmp(p, "/chregion.bin.tmp");
+        if (side && nSide < 4) strlcpy(sideTmp[nSide++], p, sizeof(sideTmp[0]));
+        else leftovers = true;
+      }
     }
+  }
+  for (int i = 0; i < nSide; i++) {
+    char base[40];
+    strlcpy(base, sideTmp[i], sizeof(base));
+    char* dot = strstr(base, ".tmp");
+    if (dot) *dot = 0;
+    const bool settled = SPIFFS.exists(base) ? SPIFFS.remove(sideTmp[i]) : SPIFFS.rename(sideTmp[i], base);
+    Serial.printf("[store] leftover %s %s\n", sideTmp[i], settled ? "settled" : "would not settle");
+    if (!settled) leftovers = true;
   }
   // The key sits in /identity/; if the listing shows that as a folder rather
   // than the file, ask for the one file by name.
