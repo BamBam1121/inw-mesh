@@ -153,6 +153,48 @@ const char* sdFormat() {
   return "formatted";
 }
 
+// Any card, readable or not (Settings > Backups, behind a confirm): the first block is
+// cleared so the card no longer mounts, then sdFormat() makes it FAT32 as above.
+const char* sdFormatAny() {
+  sdLookAgain();
+  if (s_sd || sdMount()) {
+    SD.end(); s_sd = false; sdLetGo();
+    static uint8_t zero[512];
+    memset(zero, 0, sizeof(zero));
+    if (!sdRaw([](uint8_t pdrv) { return sd_write_raw(pdrv, zero, 0); })) { sdLookAgain(); return "couldn't format it"; }
+    sdLookAgain();
+    s_state = SD_UNREADABLE;
+  }
+  return sdFormat();
+}
+
+static void removeTree(const char* path) {
+  File d = SD.open(path);
+  if (!d) return;
+  if (!d.isDirectory()) { d.close(); SD.remove(path); return; }
+  std::vector<String> kids;
+  for (File e = d.openNextFile(); e; e = d.openNextFile()) {
+    String n = e.name();
+    kids.push_back(String(path) + "/" + n.substring(n.lastIndexOf('/') + 1));
+    e.close();
+  }
+  d.close();
+  for (auto& k : kids) removeTree(k.c_str());
+  SD.rmdir(path);
+}
+
+// Every backup a start could restore from: our /inw folder (mirror, dated copies,
+// archived messages), a Wadamesh store and the MeshCore JSON export. Maps,
+// screenshots and anything else on the card stay.
+const char* sdEraseBackups() {
+  if (!sdMount()) return "no sd card";
+  static const char* const GONE[] = {"/inw", "/meshcomod", JSON_PATH};
+  int n = 0;
+  for (const char* g : GONE) if (SD.exists(g)) { removeTree(g); n++; }
+  if (n) logs.add(LOG_INFO, "sd backups erased");
+  return n ? "sd backups erased" : "no backups on the card";
+}
+
 #if INW_DEV
 // For testing the above on a card with things on it, without losing them: the card's
 // first block (its partition table) is kept, swapped for one a Mac's "GUID Partition
