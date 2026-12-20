@@ -1023,7 +1023,35 @@ static void backupsMenu() {
                 else nav.toast(r, 4000);
               });
     });
+  } else if (sdState() == SD_MOUNTED) {
+    // A card that works, on purpose: maps and all go, so the confirm says so.
+    m->action("format sd card", [] {
+      confirm("Erase the whole SD card?", "everything on it goes: backups, maps, screenshots. it is made FAT32 again. large cards take a minute",
+              [] {
+                nav.busy("formatting the card...");
+                nav.toast(sdFormatAny(), 4000);
+              });
+    });
   }
+  // A secondhand device: the last owner's backups on the card come back after every
+  // reflash. These two clear them (maps stay).
+  if (sdState() == SD_MOUNTED) {
+    m->action("erase sd backups", [] {
+      confirm("Erase the backups on the SD card?", "contacts, channels, messages and keys kept on the card are removed. maps stay. what's on this device stays",
+              [] { nav.busy("erasing..."); nav.toast(sdEraseBackups(), 4000); });
+    });
+  }
+  m->action("reset everything", [] {
+    confirm("Reset everything?", "like new: contacts, channels, messages, keys, name and settings go, and the backups on the sd card too. maps stay. restarts",
+            [] {
+              nav.busy("erasing sd backups...");
+              sdEraseBackups();
+              if (!wipeRequest(true)) { nav.toast("couldn't start the reset", 4000); return; }
+              nav.toast("resetting, restarting");
+              delay(800);
+              app::rebootDiscard();
+            });
+  });
   m->info("last sd backup", []() -> String { return ui_settings.lastSdBackup ? String(timeAgo(ui_settings.lastSdBackup)) + " ago" : String("never"); });
   m->action("back up to sd now", [] { nav.busy("backing up..."); nav.toast(sdBackupNow(), 3500); });
   m->action("export meshcore json (includes key!)", [] {

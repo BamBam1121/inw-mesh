@@ -18,6 +18,7 @@
 #include "battery.h"
 #include "serve_net.h"
 #include "qrview.h"
+#include "dataio.h"
 #include "scenes.h"       // where the character stands, for the taps that poke him
 // LovyanGFX's PNG writer (utility/lgfx_miniz.c), declared only in that file.
 extern "C" void* tdefl_write_image_to_png_file_in_memory_ex(const void* img, int w, int h, int chans, size_t* len, unsigned int level, int flip);
@@ -714,6 +715,34 @@ document.addEventListener('keydown',e=>{if(e.target===tx)return;
   // "squatch_sim OUT owntheme": the owner's own themes (themestore.h), as a USB line
   // would bring them: kept, listed, read back after a "restart", replaced by name,
   // taken off, a fifth refused. Prints each check; own_* are the pictures.
+  // "squatch_sim OUT sdreset": Settings > Backups and the three new SD actions' confirms.
+  if (argc > 2 && !strcmp(argv[2], "sdreset")) {
+    extern SdState g_simSd;
+    ui_settings.themeId = 0; app::applyTheme(); populateHistory();
+    View* home = makeHomeView();
+    nav.push(home); run(300);
+    app::openSettings(); run(300);
+    nav.top()->key('b'); nav.top()->key('b'); run(200);
+    shot("sd_settings");
+    nav.top()->press(); run(400);
+    shot("sd_backups");
+    const char* steps[][2] = {{"f", "sd_confirm_format"}, {"e", "sd_confirm_erase"}, {"r", "sd_confirm_reset"}};
+    for (auto& st : steps) {
+      nav.top()->key(st[0][0]); run(200);
+      shot((String(st[1]) + "_focus").c_str());
+      nav.top()->press(); run(400);
+      shot(st[1]);
+      nav.pop(); run(300);
+    }
+    nav.top()->key('e'); nav.top()->press(); run(200); nav.top()->press(); run(600);
+    shot("sd_after_erase");
+    clearTo(home);
+    g_simSd = SD_UNREADABLE;
+    app::openSettings(); run(300);
+    nav.top()->key('b'); nav.top()->key('b'); nav.top()->press(); run(400);
+    shot("sd_backups_unreadable");
+    return 0;
+  }
   if (argc > 2 && !strcmp(argv[2], "owntheme")) {
     int bad = 0;
     auto check = [&](bool ok, const char* what) { printf("  %s  %s\n", ok ? "ok  " : "FAIL", what); if (!ok) bad++; };

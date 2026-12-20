@@ -253,7 +253,11 @@ void setEnabled(bool on) { s_on = on; }
 bool sendLog(const char*, const String&) { return true; }
 }
 #include "dataio.h"
-SdState sdState() { return SD_MOUNTED; }
+SdState g_simSd = SD_MOUNTED;
+SdState sdState() { return g_simSd; }
+const char* sdFormatAny() { return "formatted"; }
+const char* sdEraseBackups() { return "sd backups erased"; }
+bool wipeRequest(bool) { return true; }
 const char* sdFormat() { return "this card works: not formatting it"; }
 #include "fieldtools.h"
 bool sdMount() { return true; }
@@ -291,3 +295,6 @@ void read(const ConvKey&, std::vector<String>&, int, int) {}
 void forget(const ConvKey&) {}
 void forgetAll() {}
 }
+
+void sdWriteFailed(const char*) {}
+namespace power { bool cpuSaving() { return false; } bool lightSleep() { return false; } void setEco(bool) {} }
