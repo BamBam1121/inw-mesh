@@ -17,6 +17,13 @@ enum SdState : uint8_t { SD_NONE, SD_UNREADABLE, SD_MOUNTED };
 SdState sdState();
 // Formats a card that does NOT mount as FAT32; refuses one that mounts. Erases the card.
 const char* sdFormat();
+// Formats any card as FAT32, one that mounts too (erases maps and all). Refused while
+// the store lives on the card.
+const char* sdFormatAny();
+// Removes every backup a start restores from (/inw, /meshcomod, the JSON export);
+// maps and other files stay. For a secondhand device that keeps bringing back the
+// last owner's contacts, channels and messages.
+const char* sdEraseBackups();
 
 // No storage partition at all (a multi-boot launcher's layout: Launcher only makes one
 // when the full image is installed, not firmware.bin alone): the store - every
