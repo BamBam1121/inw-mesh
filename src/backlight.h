@@ -34,6 +34,10 @@ public:
         if (level == _level) return;
 
         if (level == 0) { digitalWrite(_pin, LOW); _level = 0; _offAt = micros(); return; }
+        // Brighter: always by way of off, which is the one place the chip's count is known (on
+        // again it is at 16). Counted on past 1 instead, a single pulse ever lost or doubled
+        // left 16 showing as the dimmest step. 3 ms, too short to see.
+        if (level > _level && _level) { digitalWrite(_pin, LOW); _level = 0; _offAt = micros(); }
 
         if (_level == 0) {                     // coming back from off lands on 16
             const uint32_t off = micros() - _offAt;
@@ -77,7 +81,7 @@ public:
     void tick() {
         if (!_fading) return;
         const uint32_t el = millis() - _fadeAt;
-        if (el >= _fadeMs) { setLevel(_fadeTo); _fading = false; return; }
+        if (_fadeMs <= 1 || el >= _fadeMs) { setLevel(_fadeTo); _fading = false; return; }
         setLevel((uint8_t)((int)_fadeFrom + ((int)_fadeTo - (int)_fadeFrom) * (int)el / (int)_fadeMs));
     }
 
@@ -121,7 +125,8 @@ public:
 
     void note() {
         _lastActivity = millis();
-        if (_state != FULL) { _state = FULL; notifyScreen(); _bl->fadeTo(_full, 150); }
+        if (_state == DIM) { _state = FULL; notifyScreen(); _bl->setNow(_full); }        // at once
+        if (_state != FULL) { _state = FULL; notifyScreen(); _bl->fadeTo(_full, 1); }    // from dark: at once too, when its picture is on the panel
     }
 
     void tick() {
@@ -144,7 +149,7 @@ public:
     // this, any change made in Settings is undone by the next activity fade.
     void setFull(uint8_t level) {
         _full = level;
-        if (_state == FULL) _bl->fadeTo(_full, 150);
+        if (_state == FULL) _bl->setNow(_full);
     }
     uint8_t full() const { return _full; }
 
