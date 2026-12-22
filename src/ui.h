@@ -83,6 +83,16 @@ public:
   struct Part { int16_t x0, y0, x1, y1; };
   static constexpr int PARTS = 4;
   virtual int parts(Part (&p)[PARTS]) { return 0; }
+  // ...or a picture that is another one all over each time (a walk through the woods). It is
+  // made and sent below the header in bands, in the fast memory: each is on its way to the
+  // panel while the next is made, so it takes only the longer of the two, and the canvas in the
+  // slow memory is left out of it. STREAMS: this is how it goes now; FRESH: and there is a new
+  // one; HEAD: the header has changed. draw() must give the same picture.
+  enum : uint8_t { STREAMS = 1, FRESH = 2, HEAD = 4 };
+  static constexpr int STREAM_Y = L::BODY_Y;
+  virtual uint8_t streams() { return 0; }
+  virtual void beforeBands() {}                          // what all its rows have in common
+  virtual void band(Canvas& g, int y, int rows) {}       // row 0 of g is row y of the screen
   virtual bool wantsAllKeys() { return false; }  // don't treat letters as shortcuts
   bool dirty = true;
 };
@@ -154,6 +164,8 @@ private:
   int drawSlide(int n, int (&y)[4]);
   void sendRows(int y0, int y1);
   void sendPart(const View::Part& p);
+  bool stream();
+  Canvas _bandCv[2];                             // the two bands to draw in, for stream()
   bool _whole = false;                           // the canvas holds the last picture sent (and what was under a notice is kept)
   // The banner (0) and the toast (1): the rows each can reach, and those rows as they are
   // without it. So one that comes, moves or goes is only its own rows sent again.

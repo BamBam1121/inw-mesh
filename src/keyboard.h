@@ -42,12 +42,18 @@ public:
     // A key event is waiting (nothing taken off the queue).
     bool pending() { return _ok && (_read(REG_KEY_LCK_EC) & 0x0F) != 0; }
     bool read(KeyEvent& ev) {
-        if (!_ok || (_read(REG_KEY_LCK_EC) & 0x0F) == 0) return false;
+        const uint8_t waiting = _ok ? _read(REG_KEY_LCK_EC) & 0x0F : 0;
+        if (!waiting) return false;
+        if (waiting >= FIFO) _down = 0;                    // full: a release may have been lost, and he must not walk for ever
 
         const uint8_t raw = _read(REG_KEY_EVENT_A);
         if (raw == 0) return false;
         ev.pressed = (raw & 0x80) != 0;
         ev.index   = (uint8_t)((raw & 0x7F) - 1);          // FIFO counts from 1
+        if (ev.index < KB_MATRIX_ROWS * KB_MATRIX_COLS) {
+            const uint64_t bit = 1ULL << ev.index;
+            _down = ev.pressed ? _down | bit : _down & ~bit;
+        }
 
         // Update modifiers before resolving the character. Orange (Alt) is a hold
         // for the symbol/number layer; Caps is a lock that toggles on each press.
@@ -64,6 +70,14 @@ public:
     bool capsOn() const { return _caps; }
     bool backHeld() const { return _back; }       // backspace is down (hold_erase.h)
     bool ok() const { return _ok; }
+    // For a game: is that letter down now, whatever Caps or Orange make of it? This chip tells
+    // of releases by itself, so there is nothing to ask it for.
+    void forGame() {}
+    bool tellsHeld() const { return _ok; }
+    bool down(char c) const {
+        for (uint8_t i = 0; _down && i < KB_MATRIX_ROWS * KB_MATRIX_COLS; i++) if (BASE[i] == c) return _down >> i & 1;
+        return false;
+    }
 
     void setBacklight(uint8_t duty) { analogWrite(PIN_KB_BL, duty); }
 
@@ -73,15 +87,16 @@ private:
         REG_KEY_EVENT_A = 0x04, REG_KP_GPIO1 = 0x1D, REG_KP_GPIO2 = 0x1E,
         REG_KP_GPIO3 = 0x1F,
         CFG_KE_IEN = 0x01,
+        FIFO = 10,                                         // events it can keep
     };
+    static constexpr const char* BASE =
+        "qwertyuiop"
+        "asdfghjkl\n"
+        "\0zxcvbnm\0\0"
+        " \0\0\0\0\0\0\0\0\0";
 
     char character(uint8_t index) const {
         if (index >= KB_MATRIX_ROWS * KB_MATRIX_COLS) return 0;
-        static const char BASE[] =
-            "qwertyuiop"
-            "asdfghjkl\n"
-            "\0zxcvbnm\0\0"
-            " \0\0\0\0\0\0\0\0\0";
         static const char SYMBOL[] =
             "1234567890"
             "*/+-=:'\"@\0"
@@ -107,6 +122,7 @@ private:
     }
 
     TwoWire* _w = nullptr;
+    uint64_t _down = 0;                                    // the keys down, a bit each
     bool     _ok = false;
     bool     _symbol = false;
     bool     _caps = false;

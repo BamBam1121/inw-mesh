@@ -641,6 +641,58 @@ void Nav::sendPart(const View::Part& p) {
     _d->pushImageDMA(p.x0, y, w, rows, (lgfx::swap565_t*)b);     // waits for the one before
   }
 }
+// A picture made in bands on its way out (View::streams). False: not that kind, now.
+// The canvas has only the rows above it right after this, and no notice is kept apart in it.
+bool Nav::stream() {
+  View* v = top();
+  if (!_band || _sentFlows || _laid || fx::active()) return false;
+  const uint8_t s = v->streams();
+  if (!(s & View::STREAMS)) return false;
+  const uint8_t ovl = _ovlMoved;
+  const bool head = (s & View::HEAD) || _statusDirty || (ovl & 1);
+  const uint32_t us = micros();
+  _ovlMoved = 0; _statusDirty = false;
+  if (!(s & View::FRESH) && !head && !ovl) return true;
+  _whole = _kept[0] = _kept[1] = false;
+  constexpr int TOP = View::STREAM_Y;
+  auto laid = [&](int y0, int y1) {              // is a notice in those rows?
+    return (_bannerUntil && y0 < OVL_Y1[0] && y1 > OVL_Y0[0]) || (_toastUntil && y0 < OVL_Y1[1] && y1 > OVL_Y0[1]);
+  };
+  _d->startWrite();
+  if (head) {
+    _canvas.setClipRect(0, 0, L::W, TOP);
+    _canvas.fillRect(0, 0, L::W, TOP, _t->bg);
+    drawBar();
+    v->draw(_canvas);
+    if (laid(0, TOP)) drawOverlays(_canvas);
+    _canvas.clearClipRect();
+    sendPart({0, 0, (int16_t)L::W, (int16_t)TOP});
+  }
+  if ((s & View::FRESH) || ovl) {
+    v->beforeBands();
+    for (int y = TOP; y < L::H; y += flow::BAND) {
+      const int rows = min(flow::BAND, L::H - y);
+      _bandI ^= 1;
+      uint16_t* b = _band + _bandI * L::W * flow::BAND;
+      Canvas& c = _bandCv[_bandI];
+      if (c.getBuffer() != b) { c.setColorDepth(16); c.setBuffer(b, L::W, flow::BAND, 16); }
+      c.setClipRect(0, 0, L::W, rows);
+      v->band(c, y, rows);
+      if (laid(y, y + rows)) {                   // over it, where it is drawn by the screen's own rows
+        uint16_t* px = (uint16_t*)_canvas.getBuffer() + y * L::W;
+        memcpy(px, b, (size_t)rows * L::W * 2);
+        _canvas.setClipRect(0, y, L::W, rows);
+        drawOverlays(_canvas);
+        _canvas.clearClipRect();
+        memcpy(b, px, (size_t)rows * L::W * 2);
+      }
+      _d->pushImageDMA(0, y, L::W, rows, (lgfx::swap565_t*)b);   // waits for the one before
+    }
+  }
+  _d->endWrite();
+  slideN++; slideUs += micros() - us;
+  return true;
+}
 // The bar at the top, in the canvas.
 void Nav::drawBar() {
   if (top()->isLock()) return;
@@ -921,6 +973,7 @@ void Nav::draw() {
     _statusDirty = false;
     return;
   }
+  if (!v->dirty && stream()) return;
   // Only the bar: its own rows, when the canvas has the rest.
   const bool bar = _statusDirty && _whole && !v->isLock() && !v->customRender() && _sentFlows == (_band && v->flows() && flow::wanted());
   if (!v->dirty && (!_statusDirty || bar)) {

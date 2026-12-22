@@ -1548,6 +1548,22 @@ static void usbCommands() {
       nav.invalidate();
       continue;
     }
+    // "shy" opens Camera Shy (again: a press). "sent": pictures of moving parts since the last
+    // time it was asked, how many a second that is and what each took, drawn and sent.
+    if (!strcmp(line, "shy")) {
+      static View* shy = nullptr;
+      if (nav.top() == shy) nav.press(); else { openCameraShy(); shy = nav.top(); }
+      Serial.println("[shy] ok");
+      continue;
+    }
+    if (!strcmp(line, "sent")) {
+      static uint32_t at = 0;
+      const uint32_t ms = max<uint32_t>(1, millis() - at), n = nav.slideN;
+      Serial.printf("[sent] %lu pictures in %lu ms, %lu.%lu a second, %luus each\n", (unsigned long)n, (unsigned long)ms,
+                    (unsigned long)(n * 1000 / ms), (unsigned long)(n * 10000 / ms % 10), (unsigned long)(n ? nav.slideUs / n : 0));
+      nav.slideN = nav.slideUs = 0; at = millis();
+      continue;
+    }
     // "snd": a 1 s test tone, reporting each stage of the audio path.
     if (!strcmp(line, "snd")) {
       uint8_t o[2] = {0, 0}, c[2] = {0, 0};
