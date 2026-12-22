@@ -23,6 +23,7 @@ static uint16_t mix565(uint16_t a, uint16_t b, float f) {
   const int bl = (a & 31) + (int)(((b & 31) - (a & 31)) * f);
   return (uint16_t)((r << 11) | (g << 5) | bl);
 }
+uint16_t mixColor(uint16_t a, uint16_t b, float f) { return f <= 0 ? a : f >= 1 ? b : mix565(a, b, f); }
 
 static constexpr int BATT_W = 20, BATT_H = 10, BATT_Y = 4;
 
@@ -247,8 +248,13 @@ void drawPill(Canvas& g, int x, int y, int w, int h, uint16_t bg, uint16_t fg, c
   drawUtf8(g, text, x + (w - tw) / 2, y + (h - 16) / 2 + 1, w - 8);
 }
 
-void drawToggle(Canvas& g, int x, int y, bool on) {
+void drawToggle(Canvas& g, int x, int y, bool on, float at) {
   const Theme& t = nav.theme();
+  if (at >= 0 && at != (on ? 1.0f : 0.0f)) {          // on its way over
+    g.fillRoundRect(x, y, 30, 14, 7, mixColor(t.line, t.greenDim, at));
+    g.fillCircle(x + 7 + (int)lroundf(16 * at), y + 7, 5, mixColor(t.dim, t.green, at));
+    return;
+  }
   g.fillRoundRect(x, y, 30, 14, 7, on ? t.greenDim : t.line);
   g.fillCircle(on ? x + 23 : x + 7, y + 7, 5, on ? t.green : t.dim);
 }
@@ -582,6 +588,41 @@ void Nav::flowTick() {
   flowRounds++;
 }
 
+// Something small on its way (View::slideRows): its rows alone, drawn over the last picture
+// and sent. They take the colours behind them from the same moment as the rest has.
+int Nav::slideCanvas(int (&y)[4]) {
+  View* v = top();
+  const int n = v ? v->slideRows(y) : 0;
+  for (int i = 0; i < n; i++) {
+    const int y0 = y[i * 2], y1 = y[i * 2 + 1];
+    _canvas.setClipRect(0, y0, L::W, y1 - y0);
+    _canvas.fillRect(0, y0, L::W, y1 - y0, _t->bg);
+    v->drawRows(_canvas, y0, y1);
+    _canvas.clearClipRect();
+  }
+  return n;
+}
+bool Nav::slideTick() {
+  int y[4];
+  if (!_whole || overlayActive()) {              // no picture of it to draw over, or something lies on it
+    if (!top()->slideRows(y)) return false;
+    top()->dirty = true;
+    return true;
+  }
+  const uint32_t us = micros();
+  const int n = slideCanvas(y);
+  if (!n) return false;
+  _d->startWrite();
+  for (int i = 0; i < n; i++) {
+    const int y0 = y[i * 2], y1 = y[i * 2 + 1];
+    if (!_sentFlows) _d->pushImage(0, y0, L::W, y1 - y0, (lgfx::swap565_t*)_canvas.getBuffer() + y0 * L::W);
+    else for (int r = y0; r < y1; r += flow::BAND) sendBand(r, min(flow::BAND, y1 - r), 0);
+  }
+  _d->endWrite();
+  slideN++; slideUs += micros() - us;
+  return !_sentFlows || millis() - _flowAt < 4 * flow::sweepMs();       // a long turn of the wheel: the colours still move
+}
+
 // Every change of screen is animated (fx::transition): save what's showing now, and
 // the next draw() animates from it to the new screen. Several changes in one frame
 // (popToHome, replaceTop) make one transition, from the first picture to the last.
@@ -689,6 +730,7 @@ void Nav::tick() {
 void Nav::compose(bool overlays) {
   View* v = top();
   if (!v || !_d) return;
+  _whole = false;
   _canvas.fillScreen(_t->bg);
   if (!v->isLock()) drawStatusBar(_canvas, *_t);
   v->draw(_canvas);
@@ -756,7 +798,7 @@ void Nav::draw() {
     _statusDirty = false;
     return;
   }
-  if (!v->dirty && !_statusDirty) { flowTick(); return; }
+  if (!v->dirty && !_statusDirty) { if (!slideTick()) flowTick(); return; }
   if (v->customRender()) {
     _sentFlows = false;
     v->render(_statusDirty);
@@ -786,6 +828,7 @@ void Nav::draw() {
   if (sx) _d->fillRect(sx > 0 ? 0 : L::W + sx, 0, abs(sx), L::H, _t->bg);
   _laid = overlayActive() || sx;
   sendCanvas(sx);
+  _whole = !_laid;
   v->dirty = false;
   _statusDirty = false;
 }
@@ -851,8 +894,11 @@ void MenuView::rotate(int d) {
     MenuRow& r = _rows[_focus];
     // Values go up when the wheel turns up, like a volume knob. (The wheel reports
     // "down" as positive because that is the natural direction for lists.)
+    const size_t n = _rows.size();
     if (r.onAdjust) r.onAdjust(-d);
-    dirty = true;
+    _rollDir = -d;
+    if (n != _rows.size() || _drawnScroll != _scroll) dirty = true;
+    else _slide = _again = true;           // its row at once; what depends on it follows with the next refresh
     return;
   }
   if (!focusable(_focus)) { moveFocus(1); if (!focusable(_focus)) moveFocus(-1); }
@@ -862,6 +908,7 @@ void MenuView::rotate(int d) {
   const int visible = (L::H - L::BODY_Y) / L::ROW_H;
   const int maxScroll = max(0, (int)_rows.size() - visible);
   const int dir = d >= 0 ? 1 : -1;
+  const int focus0 = _focus, scroll0 = _scroll;
   for (int i = 0; i < abs(d); i++) {
     // Scrolled down past the focus (it is above the page): come back up to it
     // before moving it.
@@ -870,7 +917,49 @@ void MenuView::rotate(int d) {
     moveFocus(dir);
     if (_focus == before) _scroll = constrain(_scroll + dir, 0, maxScroll);
   }
-  dirty = true;
+  place();
+  if (_scroll != scroll0 || _drawnScroll != _scroll) dirty = true;      // another page
+  else if (_focus != focus0) _slide = true;                             // the highlight goes there
+}
+
+// Follow the focus only when it has moved. Past the last selectable row the wheel
+// scrolls the page on its own (rotate), and snapping back here would undo that.
+void MenuView::place() {
+  const int visible = (L::H - L::BODY_Y) / L::ROW_H;
+  if (_focus != _drawnFocus) {
+    if (_focus < _scroll) _scroll = _focus;
+    if (_focus >= _scroll + visible) _scroll = _focus - visible + 1;
+    // Pull headers and info rows above the focus into view: focus never lands on them,
+    // so without this the top of a list scrolls away and cannot be brought back.
+    while (_scroll > 0 && !focusable(_scroll - 1) && _focus < _scroll + visible - 1) _scroll--;
+    _drawnFocus = _focus;
+  }
+  _scroll = constrain(_scroll, 0, max(0, (int)_rows.size() - visible));
+}
+
+int MenuView::slideRows(int (&y)[4]) {
+  if (!_slide) return 0;
+  const int n = _rows.size();
+  if (_drawnScroll != _scroll || _focus < 0 || _focus >= n || _lastOn >= n) { _slide = false; dirty = true; return 0; }
+  const int was = _markY;
+  _markY = (int)lroundf(_mark.to(L::BODY_Y + (_focus - _scroll) * L::ROW_H));
+  int lo = min(was, _markY), hi = max(was, _markY) + L::ROW_H;
+  auto add = [&](int row) {
+    const int ry = L::BODY_Y + (row - _scroll) * L::ROW_H;
+    lo = min(lo, ry); hi = max(hi, ry + L::ROW_H);
+  };
+  if (_rollRow != _focus) _rollAt = 0;
+  const bool moved = _lastOn != _focus, easing = _knobRow >= 0 || _rollAt;
+  if (was == _markY && !moved && !_again && !easing) { _slide = _mark.moving(); return 0; }
+  if (moved) { add(_lastOn); add(_focus); }              // their words change colour
+  if (_again || _rollAt) add(_focus);
+  if (_knobRow >= 0) add(_knobRow);
+  _again = false;
+  _lastOn = _focus;
+  y[0] = max(lo, (int)L::BODY_Y); y[1] = min(hi, (int)L::H);
+  if (!moved || n <= (L::H - L::BODY_Y) / L::ROW_H) return 1;
+  y[2] = L::HEAD_Y; y[3] = L::BODY_Y;                    // "3/12"
+  return 2;
 }
 
 void MenuView::press() {
@@ -882,7 +971,11 @@ void MenuView::press() {
   MenuRow& r = _rows[_focus];
   if (r.kind == RowKind::Adjust) { _editing = !_editing; dirty = true; return; }
   dirty = true;
+  const int at = _focus;
+  const size_t n = _rows.size();
+  const bool sw = r.kind == RowKind::Toggle && r.toggled, was = sw && r.toggled();
   if (r.onPress) { auto fn = r.onPress; fn(); }   // copy: fn may rebuild _rows
+  if (sw && _rows.size() == n) { _knob.set(was ? 1 : 0); _knobRow = at; _slide = true; }
 }
 
 bool MenuView::backspace() {
@@ -912,45 +1005,56 @@ void MenuView::draw(Canvas& g) {
   char pos[24] = "";
   const int visible = (L::H - L::BODY_Y) / L::ROW_H;
   if ((int)_rows.size() > visible) snprintf(pos, sizeof(pos), "%d/%d", _focus + 1, (int)_rows.size());
-  drawHeader(g, _title.c_str(), pos);
+  g.setFont(&fonts::Font2);
+  if (_lo < L::BODY_Y) drawHeader(g, _title.c_str(), pos);
+  if (_hi <= L::BODY_Y) return;
   if (_rows.empty()) {
     g.setTextColor(t.dim, t.bg);
     g.drawString("nothing here", 18, L::BODY_Y + 10);
     return;
   }
-  // Follow the focus only when it has moved. Past the last selectable row the wheel
-  // scrolls the page on its own (rotate), and snapping back here would undo that.
-  if (_focus != _drawnFocus) {
-    if (_focus < _scroll) _scroll = _focus;
-    if (_focus >= _scroll + visible) _scroll = _focus - visible + 1;
-    // Pull headers and info rows above the focus into view: focus never lands on them,
-    // so without this the top of a list scrolls away and cannot be brought back.
-    while (_scroll > 0 && !focusable(_scroll - 1) && _focus < _scroll + visible - 1) _scroll--;
-    _drawnFocus = _focus;
+  place();
+  const bool all = _lo <= 0;
+  if (all) {                                     // a whole picture: on another page the highlight is there at once
+    const int to = L::BODY_Y + (_focus - _scroll) * L::ROW_H;
+    if (_drawnScroll != _scroll) _mark.set(to);
+    _markY = (int)lroundf(_mark.to(to));
+    _slide |= _mark.moving();
+    if (_knobRow < _scroll || _knobRow >= _scroll + visible) _knobRow = -1;      // out of sight: nothing would end it
+    _drawnScroll = _scroll;
+    _lastOn = _focus;
   }
-  _scroll = constrain(_scroll, 0, max(0, (int)_rows.size() - visible));
+  // The highlight lies under the rows: their words are written straight over it.
+  if (_focus < (int)_rows.size() && _rows[_focus].kind != RowKind::Header && _markY < L::BODY_Y + visible * L::ROW_H) {
+    g.fillRect(0, _markY, L::W, L::ROW_H, t.focus);
+    g.fillRect(0, _markY, 3, L::ROW_H, t.green);
+  }
   for (int i = _scroll; i < (int)_rows.size() && i < _scroll + visible; i++) {
     const MenuRow& r = _rows[i];
     const int y = L::BODY_Y + (i - _scroll) * L::ROW_H;
     const bool on = i == _focus;
-    const uint16_t bg = on ? t.focus : t.bg;
+    if (y >= _hi || y + L::ROW_H <= _lo) continue;
     if (r.kind == RowKind::Header) {
-      g.setTextColor(t.greenDim, t.bg);
+      g.setTextColor(t.greenDim);
       g.drawString(r.label, 10, y + 3);
       g.drawFastHLine(14 + g.textWidth(r.label), y + 11, L::W - 30 - g.textWidth(r.label), t.line);
       continue;
     }
-    if (on) { g.fillRect(0, y, L::W, L::ROW_H, bg); g.fillRect(0, y, 3, L::ROW_H, t.green); }
-    g.setTextColor(r.kind == RowKind::Info ? t.dim : (on ? t.green : t.txt), bg);
+    g.setTextColor(r.kind == RowKind::Info ? t.dim : (on ? t.green : t.txt));
     drawUtf8(g, r.label.c_str(), 12, y + 2, L::W - 170);
     const int rx = L::W - 12;
     switch (r.kind) {
       case RowKind::Toggle:
-        drawToggle(g, rx - 30, y + 3, r.toggled && r.toggled());
+      {
+        const bool set = r.toggled && r.toggled();
+        const float knob = i == _knobRow ? _knob.to(set ? 1 : 0, 45, 0.03f) : -1;
+        if (i == _knobRow && !_knob.moving()) _knobRow = -1;
+        drawToggle(g, rx - 30, y + 3, set, knob);
         break;
+      }
       case RowKind::Submenu: {
         String v = r.value ? r.value() : String();
-        g.setTextColor(t.dim, bg);
+        g.setTextColor(t.dim);
         g.drawString(">", rx - 6, y + 2);
         if (v.length()) drawUtf8(g, v.c_str(), rx - 14 - widthUtf8(g, v.c_str()), y + 2);
         break;
@@ -966,14 +1070,28 @@ void MenuView::draw(Canvas& g) {
           v = cut;
         }
         const int vw = g.textWidth(v);
+        // The number being stepped rolls over to the new one.
+        float roll = 1;
+        if (on && r.kind == RowKind::Adjust) {
+          const bool fits = v.length() < sizeof(_rollNow);
+          if (_rollRow != i || !fits) { _rollRow = fits ? i : -1; _rollAt = 0; strlcpy(_rollNow, v.c_str(), sizeof(_rollNow)); }
+          else if (strcmp(_rollNow, v.c_str())) {
+            strlcpy(_rollWas, _rollNow, sizeof(_rollWas));
+            strlcpy(_rollNow, v.c_str(), sizeof(_rollNow));
+            _rollAt = motion::stamp();
+          }
+          roll = motion::phase(_rollAt, 140);
+          if (roll >= 1) _rollAt = 0; else _slide = true;
+        }
         if (on && _editing) {
           g.fillRoundRect(rx - vw - 10, y + 1, vw + 14, L::ROW_H - 2, 4, t.green);
-          g.setTextColor(inkOn(t.bg), t.green);
-          g.drawString(v, rx - vw - 3, y + 2);
-          g.setTextColor(t.green, bg);
+          g.setTextColor(inkOn(t.bg));
+          if (roll < 1) motion::rollText(g, _rollNow, _rollWas, roll, _rollDir, rx - 3, y + 2, max(_lo, (int)L::BODY_Y), _hi);
+          else g.drawString(v, rx - vw - 3, y + 2);
+          g.setTextColor(t.green);
           g.drawString("<", rx - vw - 22, y + 2);
         } else {
-          g.setTextColor(r.kind == RowKind::Info ? t.txt : t.dim, bg);
+          g.setTextColor(r.kind == RowKind::Info ? t.txt : t.dim);
           g.drawString(v, rx - vw, y + 2);
         }
         break;

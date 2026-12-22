@@ -8,6 +8,7 @@
 #include <vector>
 #include "display_config.h"
 #include "theme.h"
+#include "fx_motion.h"
 
 using Canvas = lgfx::LGFX_Sprite;
 
@@ -55,6 +56,11 @@ public:
   // True: since its last picture only these rows have changed.
   virtual bool movingRows(int& y0, int& y1) { return false; }
   virtual void drawMoving(Canvas& g) { draw(g); }        // just those, over its last picture
+  // Something small on its way (the highlight of a list, a switch's knob): the rows changed
+  // since the last picture, as up to two ranges of y. Only they are drawn and sent, a quarter
+  // of a whole picture's time. Asked on every pass while nothing is dirty; 0: all at rest.
+  virtual int slideRows(int (&y)[4]) { return 0; }
+  virtual void drawRows(Canvas& g, int y0, int y1) { draw(g); }    // clipped to them already
   virtual bool wantsAllKeys() { return false; }  // don't treat letters as shortcuts
   bool dirty = true;
 };
@@ -90,6 +96,7 @@ public:
   void compose(bool overlays = true);
 
   Canvas& canvas() { return _canvas; }
+  int slideCanvas(int (&y)[4]);                  // the top view's slideRows(), drawn into the canvas
   uint32_t slideN = 0, slideUs = 0;              // pictures of only the moving rows, and the time they took
   uint32_t flowRounds = 0;                       // times the colours have gone on by themselves
   LGFX* display() { return _d; }
@@ -116,6 +123,8 @@ private:
   void beginTransition(uint8_t kind);
   void sendCanvas(int dx = 0);
   void flowTick();
+  bool slideTick();
+  bool _whole = false;                           // the canvas holds the last picture sent, as it was drawn
   void sendBand(int y, int rows, int dx);
   uint16_t* _band = nullptr;                     // two of them: one is on its way out while the next is made
   uint8_t _bandI = 0;
@@ -132,7 +141,8 @@ extern Nav nav;
 void drawHeader(Canvas& g, const char* title, const char* right = nullptr);
 void drawScrollbar(Canvas& g, int total, int first, int visible, int y0, int h);
 void drawPill(Canvas& g, int x, int y, int w, int h, uint16_t bg, uint16_t fg, const char* text);
-void drawToggle(Canvas& g, int x, int y, bool on);
+void drawToggle(Canvas& g, int x, int y, bool on, float at = -1);   // at: 0..1, the knob on its way
+uint16_t mixColor(uint16_t a, uint16_t b, float f);
 // Make message text safe for the bitmap font: UTF-8 punctuation to ASCII,
 // emoji and anything unmappable to a single marker.
 void sanitize(const char* in, char* out, size_t cap);
@@ -180,9 +190,11 @@ public:
   MenuView& toggle(const String& label, std::function<bool()> get, std::function<void()> flip);
   MenuView& adjust(const String& label, std::function<String()> v, std::function<void(int)> step);
   MenuView& info(const String& label, std::function<String()> v);
-  void clear() { _rows.clear(); _focus = 0; _scroll = 0; }
+  void clear() { _rows.clear(); _focus = 0; _scroll = 0; _drawnScroll = -1; _knobRow = _rollRow = -1; }
 
   void draw(Canvas& g) override;
+  int slideRows(int (&y)[4]) override;
+  void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; _hi = y1; draw(g); _lo = 0; _hi = L::H; }
   void rotate(int d) override;
   void press() override;
   bool backspace() override;
@@ -204,6 +216,16 @@ protected:
   int _drawnFocus = -1;                   // the view follows the focus only when it moves
   bool _editing = false;
   uint32_t _lastRefresh = 0;
+  // Motion (fx_motion.h): the highlight slides to its row, the switch last flipped eases
+  // over, a value just stepped rolls.
+  void place();                           // the page follows the focus, when that has moved
+  motion::Glide _mark, _knob;
+  bool _slide = false, _again = false;    // something of that is on its way; the focused row's value was stepped
+  int _markY = 0, _lastOn = 0, _drawnScroll = -1;      // as in the last picture
+  int _lo = 0, _hi = L::H;                // the rows of the screen being drawn
+  int _knobRow = -1, _rollRow = -1, _rollDir = 1;
+  uint32_t _rollAt = 0;
+  char _rollNow[20] = "", _rollWas[20] = "";
 };
 
 // ---- text prompt ------------------------------------------------------------------
