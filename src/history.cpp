@@ -161,19 +161,29 @@ void History::saveSides() {
   if (s & 2) saveRegions();
 }
 void inwLogBroken() { history.logBroken(); }     // from the loop: inwStoreTick()
-void inwBeforeFlush() { history.saveSides(); }   // tools/patch_meshcore.py, inwStoreFlush()
+// An append failed: at the next start reading stops where it was cut, and every message since
+// would be gone. tidyTick() writes the log again in the dark; a restart may come first.
+void History::mendLog() {
+  if (!_broken) return;
+  _broken = false;                 // one try: a full store must not hold up every flush
+  if (writeWhole()) _wantTidy = false;
+}
+void inwBeforeFlush() { history.mendLog(); history.saveSides(); }   // tools/patch_meshcore.py, inwStoreFlush()
 
 void History::tidyTick(bool dark) {
   if (_side && millis() - _sideAt > 300000) saveSides();
   if (!_wantTidy || !dark || (int32_t)(millis() - _tidyAt) < 0) return;
   _tidyAt = millis() + 30000;
   // Nothing may be on its way into the old log when it is replaced.
-  if (millis() < 120000 || !inwStoreTidied() || !inwStoreFlush(1500)) return;
+  if (millis() < 120000 || !inwStoreTidied()) return;
+  const bool broken = _broken;
+  _broken = false;                 // the flush needn't mend what is written afresh here
+  if (!inwStoreFlush(1500)) { _broken |= broken; return; }
   const uint32_t t0 = millis();
   if (writeWhole(true)) {
     _wantTidy = false;
     Serial.printf("[history] log tidied in %lums\n", (unsigned long)(millis() - t0));
-  } else _tidyAt = millis() + 600000;
+  } else { _tidyAt = millis() + 600000; _broken |= broken; }
 }
 
 bool History::writeWhole(bool giveWay) {

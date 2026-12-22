@@ -104,11 +104,12 @@ static FILESYSTEM* inw_blob_fs = nullptr;
 
 // One small write, with the errors Arduino's File keeps to itself: the last page only goes to
 // flash at close, and a full store fails there. One search of the store instead of two.
-static bool inwPut(const char* path, int flags, const uint8_t* p, size_t n) {
+// 1: written. 0: failed, part of it may be in. -1: wouldn't open, the file is as it was.
+static int inwPut(const char* path, int flags, const uint8_t* p, size_t n) {
   char full[48];
   snprintf(full, sizeof(full), "/spiffs%s", path);
   const int fd = ::open(full, O_WRONLY | O_CREAT | flags, 0666);
-  if (fd < 0) return false;
+  if (fd < 0) return -1;
   bool ok = ::write(fd, p, n) == (ssize_t)n;
   if (::close(fd) != 0) ok = false;
   return ok;
@@ -209,9 +210,14 @@ static void inwStoreTask(void*) {
     if (app || haveBlob) tidy = true;
     if (app) {
       inwWaitForLull(millis() + 60000);   // messages matter: at most a minute's wait
-      // Not tried a second time: part of it may be in, and a start stops reading at a record
-      // cut in two, losing every message after it. History writes the whole log again instead.
-      if (!inwPut(appPath, O_APPEND, app, appLen)) {
+      int put = inwPut(appPath, O_APPEND, app, appLen);
+      if (put < 0) {                      // wouldn't open: once more, a little later
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        put = inwPut(appPath, O_APPEND, app, appLen);
+      }
+      // A write that failed isn't tried again: part of it may be in, and a start stops reading at
+      // a record cut in two, losing every message after it. History writes the whole log instead.
+      if (put != 1) {
         inw_log_bad = true;
         Serial.printf("[save] append to %s failed (%u bytes), the log will be written again\n", appPath, (unsigned)appLen);
       }
@@ -222,7 +228,7 @@ static void inwStoreTask(void*) {
     }
     if (haveBlob) {                       // picked up only with the screen off
       if (blob.len) {
-        if (!inwPut(blob.path, O_TRUNC, blob.data, blob.len)) inw_blob_fs->remove(blob.path);
+        if (inwPut(blob.path, O_TRUNC, blob.data, blob.len) != 1) inw_blob_fs->remove(blob.path);
       } else inw_blob_fs->remove(blob.path);      // empty: to be deleted
       // Clear the slot only if nothing newer replaced it while we wrote.
       xSemaphoreTake(inw_mx, portMAX_DELAY);
