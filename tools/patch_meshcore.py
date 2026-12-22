@@ -16,6 +16,9 @@
 #   heard since the last save got lost to resets; with background writes it is
 #   2 minutes. app::reboot(), flash mode and the USB "save" flush it.
 #
+# Mesh.cpp
+#   Advert signatures are checked by a task on the other core. See patch_mesh.
+#
 # BaseChatMesh.cpp
 #   An incoming DM, ack or path return names its sender by one byte of their key.
 #   searchPeersByHash() kept only the first 8 contacts (MAX_SEARCH_RESULTS) with
@@ -47,8 +50,11 @@ HELPER = r'''
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <SPIFFS.h>
+#include <fcntl.h>
+#include <unistd.h>
 void inwStoreSaved(const char* path, size_t bytes);
 void inwStoreFailed(const char* path);
+void inwLogBroken();                    // src/history.cpp
 
 struct InwJob { FILESYSTEM* fs; char path[24]; uint8_t* buf; size_t len; };
 // One queued save per FILE, so this is how many different files can wait at once. It was 4,
@@ -68,8 +74,11 @@ static volatile bool inw_busy = false;  // a save is being written right now
 static SemaphoreHandle_t inw_mx = nullptr;
 static TaskHandle_t inw_task = nullptr;
 struct InwDone { char path[24]; size_t bytes; bool ok; };
-static InwDone inw_done[4];
+static InwDone inw_done[10];
 static volatile uint8_t inw_done_n = 0;
+static char inw_now[24] = "";           // the file being written right now (inwDropPath waits for it)
+static char inw_half[24] = "";          // its new copy is whole but wouldn't swap in: "<name>.tmp" is the only one
+static volatile bool inw_log_bad = false;   // an append failed: the log on flash lacks records history has
 
 // Flash writes stall BOTH cores and PSRAM (the cache is off while flash is
 // written), and the screen is drawn in PSRAM: every write while someone is
@@ -93,6 +102,18 @@ static InwBlob* inw_blobs = nullptr;
 static const int INW_BLOBS = 256;      // ~72 KB of PSRAM: holds a long stretch of screen-on time
 static FILESYSTEM* inw_blob_fs = nullptr;
 
+// One small write, with the errors Arduino's File keeps to itself: the last page only goes to
+// flash at close, and a full store fails there. One search of the store instead of two.
+static bool inwPut(const char* path, int flags, const uint8_t* p, size_t n) {
+  char full[48];
+  snprintf(full, sizeof(full), "/spiffs%s", path);
+  const int fd = ::open(full, O_WRONLY | O_CREAT | flags, 0666);
+  if (fd < 0) return false;
+  bool ok = ::write(fd, p, n) == (ssize_t)n;
+  if (::close(fd) != 0) ok = false;
+  return ok;
+}
+
 static bool inwQueueBlob(FILESYSTEM* fs, const char* path, const uint8_t* src, uint8_t len);
 static int inwQueuedBlob(const char* path, uint8_t* dest);
 
@@ -104,10 +125,14 @@ static void inwWriteJob(InwJob& j) {
   snprintf(tmp, sizeof(tmp), "%s.tmp", j.path);
   const uint32_t t0 = millis();
   bool ok = false;
+  // The last save of this file never swapped in: its .tmp is the only copy there is, and
+  // writing over it before it has its name back would leave nothing if the power went.
+  bool stuck = !strcmp(inw_half, j.path);
+  if (stuck && (j.fs->exists(j.path) || j.fs->rename(tmp, j.path))) { inw_half[0] = 0; stuck = false; }
   // A write can fail once and work the next time (seen on /contacts3 with a
   // thousand files on the partition). Dropping it left the changes in RAM only,
   // so try again before giving up; the old file stays whole throughout.
-  for (int attempt = 1; attempt <= 3 && !ok; attempt++) {
+  for (int attempt = 1; attempt <= 3 && !ok && !stuck; attempt++) {
     if (attempt > 1) {
       Serial.printf("[save] %s failed, retrying (%d of 3)\n", j.path, attempt);
       j.fs->remove(tmp);
@@ -133,12 +158,21 @@ static void inwWriteJob(InwJob& j) {
   }
   inwWaitForLull(deadline);             // the swap is seconds of flash work: screen off for it too
   const uint32_t t1 = millis();
-  if (ok) { j.fs->remove(j.path); j.fs->rename(tmp, j.path); }
-  else j.fs->remove(tmp);
+  if (ok) {
+    // The rename's answer used to be thrown away: failed, the file was gone from its name and
+    // the save reported as done.
+    ok = false;
+    for (int i = 0; i < 3 && !ok; i++) {
+      if (i) vTaskDelay(pdMS_TO_TICKS(500));
+      j.fs->remove(j.path);
+      ok = j.fs->rename(tmp, j.path);
+    }
+    if (!ok) strlcpy(inw_half, j.path, sizeof(inw_half));    // a start finishes it too (dataio.cpp, restoreStore)
+  } else if (!stuck) j.fs->remove(tmp);
   Serial.printf("[save] %s %s: %u bytes, write %lums, swap %lums (background)\n", j.path, ok ? "ok" : "FAILED",
                 (unsigned)j.len, (unsigned long)(t1 - t0), (unsigned long)(millis() - t1));
   xSemaphoreTake(inw_mx, portMAX_DELAY);
-  if (inw_done_n < 4) { InwDone& d = inw_done[inw_done_n++]; strlcpy(d.path, j.path, sizeof(d.path)); d.bytes = j.len; d.ok = ok; }
+  if (inw_done_n < 10) { InwDone& d = inw_done[inw_done_n++]; strlcpy(d.path, j.path, sizeof(d.path)); d.bytes = j.len; d.ok = ok; }
   xSemaphoreGive(inw_mx);
   free(j.buf);
 }
@@ -153,19 +187,20 @@ static void inwStoreTask(void*) {
     InwJob job = {};
     bool haveBlob = false;
     xSemaphoreTake(inw_mx, portMAX_DELAY);
-    for (auto& q : inw_q) if (q.buf) { job = q; q = InwJob{}; break; }
+    for (auto& q : inw_q) if (q.buf) { job = q; q = InwJob{}; strlcpy(inw_now, job.path, sizeof(inw_now)); break; }
     // Blobs only with the screen off (and after any message log records, below).
     if (!job.buf && inw_blobs && !inw_user_busy && !inw_app_len)
       for (int i = 0; i < INW_BLOBS; i++) if (inw_blobs[i].used) { blob = inw_blobs[i]; haveBlob = true; break; }
     inw_busy = job.buf != nullptr || haveBlob;
     xSemaphoreGive(inw_mx);
-    if (job.buf) { inwWriteJob(job); inw_busy = false; tidy = true; continue; }
+    if (job.buf) { inwWriteJob(job); inw_now[0] = 0; inw_busy = false; tidy = true; continue; }
     // Pending history records: take them all and append in one open.
     uint8_t* app = nullptr; size_t appLen = 0; char appPath[24] = "";
     if (!haveBlob) {
       xSemaphoreTake(inw_mx, portMAX_DELAY);
       if (inw_app_len) {
         app = inw_app_buf; appLen = inw_app_len; strlcpy(appPath, inw_app_path, sizeof(appPath));
+        strlcpy(inw_now, appPath, sizeof(inw_now));
         inw_app_buf = nullptr; inw_app_len = inw_app_cap = 0;
         inw_busy = true;
       }
@@ -174,25 +209,20 @@ static void inwStoreTask(void*) {
     if (app || haveBlob) tidy = true;
     if (app) {
       inwWaitForLull(millis() + 60000);   // messages matter: at most a minute's wait
-      File f = SPIFFS.open(appPath, FILE_APPEND);
-      size_t put = f ? f.write(app, appLen) : 0;
-      if (f) f.close();
-      if (!put && !f) {                   // wouldn't open: once more, a little later
-        vTaskDelay(pdMS_TO_TICKS(2000));
-        f = SPIFFS.open(appPath, FILE_APPEND);
-        if (f) { put = f.write(app, appLen); f.close(); }
+      // Not tried a second time: part of it may be in, and a start stops reading at a record
+      // cut in two, losing every message after it. History writes the whole log again instead.
+      if (!inwPut(appPath, O_APPEND, app, appLen)) {
+        inw_log_bad = true;
+        Serial.printf("[save] append to %s failed (%u bytes), the log will be written again\n", appPath, (unsigned)appLen);
       }
-      if (put != appLen) Serial.printf("[save] append to %s failed, %u bytes lost\n", appPath, (unsigned)appLen);
       free(app);
+      inw_now[0] = 0;
       inw_busy = false;
       continue;
     }
     if (haveBlob) {                       // picked up only with the screen off
       if (blob.len) {
-        File f = inw_blob_fs->open(blob.path, "w", true);
-        const bool ok = f && f.write(blob.data, blob.len) == blob.len;
-        if (f) f.close();
-        if (!ok) inw_blob_fs->remove(blob.path);
+        if (!inwPut(blob.path, O_TRUNC, blob.data, blob.len)) inw_blob_fs->remove(blob.path);
       } else inw_blob_fs->remove(blob.path);      // empty: to be deleted
       // Clear the slot only if nothing newer replaced it while we wrote.
       xSemaphoreTake(inw_mx, portMAX_DELAY);
@@ -225,8 +255,10 @@ static void inwStoreTask(void*) {
 
 static void inwStartTask() {
   if (!inw_mx) inw_mx = xSemaphoreCreateMutex();
-  if (!inw_task) xTaskCreatePinnedToCore(inwStoreTask, "inw_store", 6144, nullptr, 1, &inw_task, 0);
+  if (!inw_task && xTaskCreatePinnedToCore(inwStoreTask, "inw_store", 6144, nullptr, 1, &inw_task, 0) != pdPASS) inw_task = nullptr;
 }
+// No memory for the task just now: what is queued waits, and the next save or flush tries again.
+static void inwKick() { if (inw_task) xTaskNotifyGive(inw_task); }
 
 static bool inwQueueBlob(FILESYSTEM* fs, const char* path, const uint8_t* src, uint8_t len) {
   inwStartTask();
@@ -236,6 +268,9 @@ static bool inwQueueBlob(FILESYSTEM* fs, const char* path, const uint8_t* src, u
   if (inw_blobs) {
     for (int i = 0; i < INW_BLOBS && !slot; i++) if (inw_blobs[i].used && !strcmp(inw_blobs[i].path, path)) slot = &inw_blobs[i];
     for (int i = 0; i < INW_BLOBS && !slot; i++) if (!inw_blobs[i].used) slot = &inw_blobs[i];
+    // Full, and this is a delete: it takes the place of a waiting write, which is only dropped
+    // (below). Handed back to the caller it was a second of standing still on the loop.
+    if (!len) for (int i = 0; i < INW_BLOBS && !slot; i++) if (inw_blobs[i].len) slot = &inw_blobs[i];
     if (slot) {
       inw_blob_fs = fs;
       strlcpy(slot->path, path, sizeof(slot->path));
@@ -248,7 +283,7 @@ static bool inwQueueBlob(FILESYSTEM* fs, const char* path, const uint8_t* src, u
   // screen). A blob is only the contact's last raw advert, kept for sharing it;
   // the copy already on flash, a little older, does that job just as well.
   if (!slot) return len && inw_blobs != nullptr;    // (a delete isn't dropped: the caller does it)
-  xTaskNotifyGive(inw_task);
+  inwKick();
   return true;
 }
 
@@ -282,7 +317,7 @@ static void inwSubmit(FILESYSTEM* fs, const char* path, uint8_t* buf, size_t len
   }
   xSemaphoreGive(inw_mx);
   if (!slot) { free(buf); Serial.printf("[save] %s dropped: queue full\n", path); return; }
-  xTaskNotifyGive(inw_task);
+  inwKick();
 }
 
 // For our own files (src/history.cpp): whole-file replace and append, both
@@ -314,7 +349,7 @@ bool inwQueueAppend(const char* path, const uint8_t* data, size_t len) {
     }
   }
   xSemaphoreGive(inw_mx);
-  if (ok) xTaskNotifyGive(inw_task);
+  if (ok) inwKick();
   return ok;
 }
 
@@ -346,13 +381,17 @@ public:
   void flush() override {}
 };
 
-// Throws away anything queued for a file that is about to be deleted.
+// Throws away anything queued for a file that is about to be deleted, and waits for one
+// being written right now: it would come back a moment after it was removed - a log with
+// two messages in it, in the place the rewritten one was about to take.
 void inwDropPath(const char* path) {
   if (!inw_mx) return;
   xSemaphoreTake(inw_mx, portMAX_DELAY);
   for (auto& q : inw_q) if (q.buf && !strcmp(q.path, path)) { free(q.buf); q = InwJob{}; }
   if (inw_app_len && !strcmp(inw_app_path, path)) { free(inw_app_buf); inw_app_buf = nullptr; inw_app_len = inw_app_cap = 0; }
   xSemaphoreGive(inw_mx);
+  const uint32_t t0 = millis();
+  while (!strcmp(inw_now, path) && millis() - t0 < 30000) { inw_user_busy = false; delay(10); }
 }
 
 // Everything queued is on flash when this returns true.
@@ -362,6 +401,7 @@ bool inwStoreFlush(uint32_t ms) {
   if (!inw_mx) return true;
   const uint32_t t0 = millis();
   for (;;) {
+    inwStartTask();                      // if it couldn't be made before
     xSemaphoreTake(inw_mx, portMAX_DELAY);
     bool idle = !inw_busy && !inw_app_len;
     for (auto& q : inw_q) if (q.buf) idle = false;
@@ -391,8 +431,9 @@ void inwStoreEndSleep() { if (inw_mx) xSemaphoreGive(inw_mx); }
 
 // Called from the loop: reports saves the task has finished.
 void inwStoreTick() {
+  if (inw_log_bad) { inw_log_bad = false; inwLogBroken(); }
   if (!inw_mx || !inw_done_n) return;
-  InwDone done[4]; uint8_t n;
+  InwDone done[10]; uint8_t n;
   xSemaphoreTake(inw_mx, portMAX_DELAY);
   n = inw_done_n; memcpy(done, inw_done, sizeof(InwDone) * n); inw_done_n = 0;
   xSemaphoreGive(inw_mx);
@@ -404,6 +445,24 @@ void inwStoreTick() {
 // SPIFFS, which made loading contacts a large part of the boot. If PSRAM is
 // short it falls back to reading the file directly, exactly as before.
 uint8_t* storeSlurp(const char* path, size_t& len);      // src/dataio.cpp
+
+// A file already read into memory, as the Stream MeshCore's own readers take.
+class InwMemStream : public Stream {
+  const uint8_t* _p; size_t _n, _at = 0;
+public:
+  InwMemStream(const uint8_t* p, size_t n) : _p(p), _n(n) {}
+  int available() override { return (int)(_n - _at); }
+  int read() override { return _at < _n ? _p[_at++] : -1; }
+  int peek() override { return _at < _n ? _p[_at] : -1; }
+  size_t readBytes(char* b, size_t n) override {
+    if (n > _n - _at) n = _n - _at;
+    memcpy(b, _p + _at, n); _at += n;
+    return n;
+  }
+  size_t write(uint8_t) override { return 0; }
+  void flush() override {}
+};
+
 struct InwReadFile {
   File f;
   uint8_t* buf = nullptr;
@@ -511,6 +570,43 @@ def patch_load(src):
     return src[:start] + body + src[end:]
 
 
+def patch_start_reads(src):
+    """The start's own reads. Each one asked for its file by name two to four times, and a name
+    is a search of the whole store: some 2 s of a start with 2000 contacts went on 13 of them
+    (measured: "radio" 3.0 s, of which the radio itself 0.1 s). storeSlurp() opens by the page
+    the start's one listing gave. Whatever it can't read whole goes the old way: a key that
+    can't be read must never be taken for no key, or MeshCore makes a new one."""
+    def once(old, new):
+        nonlocal src
+        if src.count(old) != 1:
+            raise SystemExit("patch_meshcore.py: DataStore start-up reads changed upstream, patch did not apply: " + old[:50])
+        src = src.replace(old, new)
+    # SPIFFS has no folders: this only searched the store for one, twice.
+    once('  _fs->mkdir("/bl");\n', '')
+    once('  return identity_store.load("_main", identity);\n',
+         '  { size_t n = 0;\n'
+         '    uint8_t* b = storeSlurp("/identity/_main.id", n);\n'
+         '    if (b && n >= PUB_KEY_SIZE + PRV_KEY_SIZE) {\n'
+         '      InwMemStream s(b, n);\n'
+         '      const bool ok = identity.readFrom(s);\n'
+         '      memset(b, 0, n); free(b);\n'
+         '      if (ok) return true;\n'
+         '    } else free(b); }\n'
+         '  return identity_store.load("_main", identity);\n')
+    once('void DataStore::loadPrefs(NodePrefs& prefs) {\n',
+         'void DataStore::loadPrefs(NodePrefs& prefs) {\n'
+         '  { size_t n = 0;\n'
+         '    if (uint8_t* b = storeSlurp("/prefs.json", n)) {\n'
+         '      InwMemStream s(b, n);\n'
+         '      prefs.loadSerial(s);\n'
+         '      free(b);\n'
+         '      return;\n'
+         '    } }\n')
+    once('    File file = openRead(_getContactsChannelsFS(), "/channels2");\n',
+         '    InwReadFile file("/channels2", [&] { return openRead(_getContactsChannelsFS(), "/channels2"); });\n')
+    return src
+
+
 def patch_datastore(src):
     anchor = src.index("static File openWrite(")
     anchor = src.index("\n}\n", anchor) + 3
@@ -518,6 +614,7 @@ def patch_datastore(src):
     src = patch_save(src, "saveContacts", "/contacts3", "saving contacts")
     src = patch_save(src, "saveChannels", "/channels2", "saving channels")
     src = patch_load(src)
+    src = patch_start_reads(src)
     # Advert blobs (ESP32 branch: one file per contact under /bl): writes go to
     # the background writer; reads see a queued write before the file.
     old_put = "  File f = openWrite(_fs, path);\n  if (f) {\n    int n = f.write(src_buf, len);"
@@ -739,6 +836,92 @@ def patch_basechatmesh(src):
     if sorted(uses) != ["peer_idx", "sender_idx", "sender_idx"]:
         raise SystemExit("patch_meshcore.py: BaseChatMesh uses of matching_peer_indexes changed upstream (%r), patch did not apply" % uses)
     src = re.sub(r"matching_peer_indexes\[(\w+)\]", r"inwPeerSlot(\1)", src)
+    # A contact being imported: its advert is handled as if just heard and let go in the next
+    # line, so its signature is checked right there (patch_mesh).
+    old = "    onRecvPacket(_pendingLoopback);  // loop-back, as if received over radio\n"
+    if src.count(old) != 1 or src.count("onRecvPacket(") != 1:
+        raise SystemExit("patch_meshcore.py: BaseChatMesh loop-back changed upstream, patch did not apply")
+    src = src.replace(old, "    inwVerifyInline(true); " + old.strip() + "\n    inwVerifyInline(false);\n")
+    marker = "int BaseChatMesh::searchPeersByHash("
+    src = src.replace(marker, "void inwVerifyInline(bool on);   // INW: Mesh.cpp\n" + marker, 1)
+    return src
+
+
+# An advert is signed, and checking the signature is some 0.1 s of arithmetic at 240 MHz and
+# 0.2 s and more at the 80 MHz of a dark screen: per advert, on the loop, with the radio, the
+# keys and the drawing all waiting. It needs nothing but the packet, so a task on the other
+# core does it and the loop takes the packet up again when it's done.
+ADVERT_TASK = r'''#include <Arduino.h>
+namespace mesh {
+// --- INW: the advert signature check, off the loop (tools/patch_meshcore.py) ---
+struct InwVerify {
+  Packet* pkt; Identity id; uint8_t sig[SIGNATURE_SIZE];
+  uint8_t msg[PUB_KEY_SIZE + 4 + MAX_ADVERT_DATA_SIZE]; int len; bool ok;
+};
+static InwVerify inw_v;
+static volatile uint8_t inw_vs = 0;     // 0 free, 1 being checked, 2 checked
+static TaskHandle_t inw_vt = nullptr;
+static bool inw_inline = false;         // a contact being imported: its packet is let go right after
+
+static void inwVerifyTask(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (inw_vs != 1) continue;
+    inw_v.ok = inw_v.id.verify(inw_v.sig, inw_v.msg, inw_v.len);
+    __sync_synchronize();
+    inw_vs = 2;
+  }
+}
+
+// false: check it here (the task has one already, or couldn't be made).
+static bool inwVerifyLater(Packet* pkt, const Identity& id, const uint8_t* sig, const uint8_t* msg, int len) {
+  if (inw_inline || inw_vs) return false;
+  if (!inw_vt && xTaskCreatePinnedToCore(inwVerifyTask, "advert", 4096, nullptr, 1, &inw_vt, 0) != pdPASS) { inw_vt = nullptr; return false; }
+  inw_v.pkt = pkt; inw_v.id = id; inw_v.len = len;
+  memcpy(inw_v.sig, sig, SIGNATURE_SIZE);
+  memcpy(inw_v.msg, msg, len);
+  __sync_synchronize();
+  inw_vs = 1;
+  xTaskNotifyGive(inw_vt);
+  return true;
+}
+}
+void inwVerifyInline(bool on) { mesh::inw_inline = on; }
+'''
+
+
+def patch_mesh(src):
+    def once(old, new):
+        nonlocal src
+        if src.count(old) != 1:
+            raise SystemExit("patch_meshcore.py: Mesh.cpp changed upstream, patch did not apply: " + old[:50])
+        src = src.replace(old, new)
+    once('#include "Mesh.h"\n', '#include <Mesh.h>\n' + ADVERT_TASK)
+    once("          is_ok = id.verify(signature, message, msg_len);\n",
+         "          if (inwVerifyLater(pkt, id, signature, message, msg_len)) return ACTION_MANUAL_HOLD;   // on in Mesh::loop()\n"
+         "          is_ok = id.verify(signature, message, msg_len);\n")
+    # What the ADVERT case and Dispatcher::processRecvPacket do next, once the check is back.
+    once("void Mesh::loop() {\n  Dispatcher::loop();\n",
+         "void Mesh::loop() {\n  Dispatcher::loop();\n"
+         "  if (inw_vs == 2) {   // INW\n"
+         "    __sync_synchronize();\n"
+         "    Packet* pkt = inw_v.pkt;\n"
+         "    const Identity id = inw_v.id;\n"
+         "    const bool ok = inw_v.ok;\n"
+         "    inw_vs = 0;\n"
+         "    DispatcherAction action = ACTION_RELEASE;\n"
+         "    if (ok) {\n"
+         "      uint32_t timestamp;\n"
+         "      memcpy(&timestamp, &pkt->payload[PUB_KEY_SIZE], 4);\n"
+         "      const int at = PUB_KEY_SIZE + 4 + SIGNATURE_SIZE;\n"
+         "      int len = pkt->payload_len - at;\n"
+         "      if (len > MAX_ADVERT_DATA_SIZE) len = MAX_ADVERT_DATA_SIZE;\n"
+         "      onAdvertRecv(pkt, id, timestamp, &pkt->payload[at], len);\n"
+         "      action = routeRecvPacket(pkt);\n"
+         "    }\n"
+         "    if (action == ACTION_RELEASE) _mgr->free(pkt);\n"
+         "    else if (action != ACTION_MANUAL_HOLD) _mgr->queueOutbound(pkt, (action >> 24) - 1, futureMillis(action & 0xFFFFFF));\n"
+         "  }\n")
     return src
 
 
@@ -761,3 +944,4 @@ env.AddBuildMiddleware(make_middleware("DataStore.cpp", patch_datastore), "*/com
 env.AddBuildMiddleware(make_middleware("MyMesh.cpp", patch_mymesh), "*/companion_radio/MyMesh.cpp")  # noqa: F821
 env.AddBuildMiddleware(make_middleware("RadioLibWrappers.cpp", patch_radiolib_wrappers), "*/radiolib/RadioLibWrappers.cpp")  # noqa: F821
 env.AddBuildMiddleware(make_middleware("BaseChatMesh.cpp", patch_basechatmesh), "*/helpers/BaseChatMesh.cpp")  # noqa: F821
+env.AddBuildMiddleware(make_middleware("Mesh.cpp", patch_mesh), "*/MeshCore/src/Mesh.cpp")  # noqa: F821

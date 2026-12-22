@@ -2165,6 +2165,7 @@ void setup() {
 
   board.battReader = [] { return battery.millivolts(); };
   s_radioOk = nodeBegin();
+  storeListingOver();
   field::pinSosChannel();
   if (!s_radioOk && radio_why[0]) snprintf(s_radioFault, sizeof(s_radioFault), "no radio answered (%s)", radio_why);
   char rinfo[48] = "";
@@ -2220,8 +2221,9 @@ void setup() {
   // Region, time zone and units, once: on top, so it comes before the name.
   if (!ui_settings.setupDone) startSetup();
 
-  // Hold the logo a moment (longer if something failed); any key skips it.
-  const uint32_t until = millis() + (s_bootErrY > 196 ? 5000 : 1200);
+  // Something failed: the logo stays so it can be read; any key skips it. All well: a glance
+  // at the full bar, and on (it was 1.2 s on top of every start).
+  const uint32_t until = millis() + (s_bootErrY > 196 ? 5000 : 250);
   while ((int32_t)(millis() - until) < 0) {
     jingle.tick();
     if (rotary.takeDetents() || rotary.takePress()) break;

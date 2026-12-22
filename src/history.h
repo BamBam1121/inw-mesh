@@ -78,6 +78,7 @@ public:
 
   void saveSides();               // routes and regions still waiting to be written
   void tidyTick(bool dark);      // from the loop
+  void logBroken() { _wantTidy = true; }   // records missing from the file: write it all again
   bool begin();
   uint32_t add(const ConvKey& k, uint8_t flags, uint8_t status, const char* sender,
                const char* text, uint32_t ts, uint8_t hops = 0xFF, int8_t snr4 = 0,
@@ -137,7 +138,7 @@ private:
   void sideDue(uint8_t which);
   uint8_t _side = 0;
   uint32_t _sideAt = 0;
-  bool _wantTidy = false;
+  bool _wantTidy = false;           // write the log afresh when next in the dark
   uint32_t _tidyAt = 0;
   uint16_t rescue(bool force);
   void noteCleared(const ConvKey* k, uint32_t ts);

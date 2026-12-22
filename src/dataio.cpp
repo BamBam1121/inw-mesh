@@ -1,4 +1,3 @@
-#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -24,6 +23,7 @@ extern "C" {
 #include "node.h"
 #include "settings.h"
 #include "logstore.h"
+#include "store_reader.h"
 
 #if __has_include("identity_seed.h")
 #include "identity_seed.h"   // gitignored: this device's own key, never committed
@@ -496,11 +496,58 @@ bool wipeRequest(bool everything) {
   return ok;
 }
 
+// ---- one listing of the store for the whole start ----------------------------------
+// Asking for a file by name is a scan of the whole store (0.15 s with a file per contact,
+// twice that for Arduino's open), and a start used to ask some thirty times. One pass gives
+// every name, size and first page: files are then opened by that page (src/store_tidy.c),
+// and one that isn't listed isn't asked for. Over once the node has read its files.
+struct StoreFile { char name[33]; uint32_t size; uint16_t page; };
+static std::vector<StoreFile> s_listed;      // all but /bl: MeshCore's file per contact
+static bool s_scanned = false;               // s_listed is every file there was
+static bool s_listedOk = false;              // ...and all is in place: nothing will be restored
+#if ARDUINO_ARCH_ESP32 && !defined(INW_SIM)
+extern "C" int inwStoreList(void (*fn)(const char* name, uint32_t size, uint16_t page));
+extern "C" int inwStoreOpen(const char* name, uint16_t page, uint32_t* size);
+extern "C" int inwStoreRead(int fh, void* buf, int len);
+extern "C" void inwStoreClose(int fh);
+#endif
+static void noteFile(const char* name, uint32_t size, uint16_t page) {
+  if (!strncmp(name, "/bl", 3) && (!name[3] || name[3] == '/')) return;
+  StoreFile f;
+  snprintf(f.name, sizeof(f.name), "%s%s", name[0] == '/' ? "" : "/", name);
+  f.size = size;
+  f.page = page;
+  s_listed.push_back(f);
+}
+static void storeScan() {
+  s_listed.clear();
+  s_listedOk = false;
+#if ARDUINO_ARCH_ESP32 && !defined(INW_SIM)
+  s_scanned = inwStoreList(noteFile) != 0;
+#else
+  File root = SPIFFS.open("/");
+  for (File f = root.openNextFile(); f; f = root.openNextFile()) noteFile(f.path(), f.size(), 0);
+  s_scanned = true;
+#endif
+}
+static const StoreFile* listed(const char* path) {
+  for (const auto& f : s_listed) if (!strcmp(f.name, path)) return &f;
+  return nullptr;
+}
+bool storeMayHave(const char* path) { return s_listedOk ? listed(path) != nullptr : SPIFFS.exists(path); }
+bool storeMissing(const char* path) { return s_listedOk && !listed(path); }
+void storeListingOver() {
+  s_listedOk = s_scanned = false;
+  std::vector<StoreFile>().swap(s_listed);
+}
+
 uint8_t wipePending() {
   Preferences p;
   if (!p.begin("inw-fresh", true) || !p.isKey("wipe")) {
     p.end();
     // No marks at all: a new device, or one whose power went right after NVS was erased.
+    storeScan();
+    if (s_scanned && !listed(WIPE_MARK)) return 0;
     File f = SPIFFS.open(WIPE_MARK, FILE_READ);
     const int v = f ? f.read() : 0;
     if (f) f.close();
@@ -783,6 +830,23 @@ static bool restoreFromKeep(const char* key, const char* path) {
 uint8_t* storeSlurp(const char* path, size_t& len) {
   len = 0;
 #if ARDUINO_ARCH_ESP32 && !defined(INW_SIM)
+  // By the page the listing gave; a file that has moved since is looked up by name below.
+  if (const StoreFile* e = listed(path)) {
+    uint32_t n = 0;
+    if (const int fh = inwStoreOpen(path, e->page, &n)) {
+      uint8_t* b = (uint8_t*)ps_malloc(n);
+      size_t got = 0;
+      while (b && got < n) {
+        const int r = inwStoreRead(fh, b + got, (int)min((size_t)n - got, (size_t)16384));
+        if (r <= 0) break;
+        got += r;
+      }
+      inwStoreClose(fh);
+      if (b && got == n) { len = n; return b; }
+      free(b);
+    }
+  }
+  if (storeMissing(path)) return nullptr;
   char full[80];
   snprintf(full, sizeof(full), "%s%s", "/spiffs", path);
   const int fd = ::open(full, O_RDONLY);
@@ -806,12 +870,11 @@ uint8_t* storeSlurp(const char* path, size_t& len) {
 // Two records with the same secret are the same channel, whatever they're
 // named; old restores can bring copies back. Keep the first of each.
 static uint8_t dedupeChannels() {
-  if (!validStore(SPIFFS, "/channels2", CHANNEL_REC)) return 0;
   static uint8_t recs[MAX_GROUP_CHANNELS * CHANNEL_REC];
-  File f = SPIFFS.open("/channels2", FILE_READ);
-  if (!f) return 0;
+  StoreReader f("/channels2");
+  if (!f || f.size() % CHANNEL_REC) return 0;
   const size_t n = f.size() / CHANNEL_REC;
-  if (!n || n > MAX_GROUP_CHANNELS) { f.close(); return 0; }
+  if (!n || n > MAX_GROUP_CHANNELS) return 0;
   const size_t got = f.read(recs, n * CHANNEL_REC);
   f.close();
   if (got != n * CHANNEL_REC) return 0;
@@ -847,17 +910,6 @@ static uint8_t dedupeChannels() {
   return ok ? dropped : 0;
 }
 
-// The names importBeforeNode()'s one listing saw, for the rest of the start: asking for a
-// file by name is a scan of the whole store, a third of a second for each that isn't there.
-static std::vector<String> s_listed;
-static bool s_listedOk = false;
-bool storeMayHave(const char* path) {
-  if (!s_listedOk) return SPIFFS.exists(path);
-  for (const auto& n : s_listed) if (n == path) return true;
-  return false;
-}
-void storeListingOver() { s_listedOk = false; s_listed.clear(); }
-
 void importBeforeNode(char* report, size_t cap) {
   report[0] = 0;
   size_t w = 0;
@@ -869,38 +921,18 @@ void importBeforeNode(char* report, size_t cap) {
   long szContacts = -1, szChannels = -1, szPrefs = -1, szHist = -1, szId = -1;
   bool leftovers = false, uiWins = false;
   const uint32_t t0 = millis();
-  {
-#if ARDUINO_ARCH_ESP32 && !defined(INW_SIM)
-    // The names alone, and a look only at ours: openNextFile() opens every file it lists,
-    // and with a file per contact (/bl) that was 1300 opens, 3 s of every start.
-    DIR* dir = opendir("/spiffs");
-    char p[48], full[64];
-    for (struct dirent* e = dir ? readdir(dir) : nullptr; e; e = readdir(dir)) {
-      snprintf(p, sizeof(p), "%s%s", e->d_name[0] == '/' ? "" : "/", e->d_name);
-      if (!strncmp(p, "/bl", 3) && (!p[3] || p[3] == '/')) continue;
-      struct stat st;
-      snprintf(full, sizeof(full), "/spiffs%s", p);
-      const long sz = stat(full, &st) == 0 ? (long)st.st_size : 0;
-      s_listed.push_back(p);
-#else
-    File root = SPIFFS.open("/");
-    for (File f = root.openNextFile(); f; f = root.openNextFile()) {
-      const char* p = f.path();
-      const long sz = (long)f.size();
-      if (strncmp(p, "/bl/", 4)) s_listed.push_back(p);
-#endif
-      if (sz > 16384) Serial.printf("[store] %s %u kB\n", p, (unsigned)(sz / 1024));
-      if (!strcmp(p, "/contacts3")) szContacts = sz;
-      else if (!strcmp(p, "/channels2")) szChannels = sz;
-      else if (!strcmp(p, "/prefs.json")) szPrefs = sz;
-      else if (!strcmp(p, "/hist.log")) szHist = sz;
-      else if (!strcmp(p, "/identity/_main.id")) szId = sz;
-      else if (!strcmp(p, "/ui.win")) uiWins = true;
-      else if (strstr(p, ".tmp")) leftovers = true;
-    }
-#if ARDUINO_ARCH_ESP32 && !defined(INW_SIM)
-    if (dir) closedir(dir);
-#endif
+  if (!s_scanned) storeScan();                 // wipePending() has usually just done it
+  for (const auto& f : s_listed) {
+    const char* p = f.name;
+    const long sz = (long)f.size;
+    if (sz > 16384) Serial.printf("[store] %s %u kB\n", p, (unsigned)(sz / 1024));
+    if (!strcmp(p, "/contacts3")) szContacts = sz;
+    else if (!strcmp(p, "/channels2")) szChannels = sz;
+    else if (!strcmp(p, "/prefs.json")) szPrefs = sz;
+    else if (!strcmp(p, "/hist.log")) szHist = sz;
+    else if (!strcmp(p, "/identity/_main.id")) szId = sz;
+    else if (!strcmp(p, "/ui.win")) uiWins = true;
+    else if (strstr(p, ".tmp")) leftovers = true;
   }
   // Only now, not right after load(): with NVS stuck on older settings (/ui.win) the copy
   // on flash is the good one, and writing NVS's over it lost the change (GitHub #17).
@@ -933,13 +965,14 @@ void importBeforeNode(char* report, size_t cap) {
     if (got) logs.add(LOG_WARN, "identity restored from the sd card");
     if (got) setFreshMark("key", 0);
   }
-  s_listedOk = whole;
+  s_listedOk = whole && s_scanned;
   if (whole) {
     uint8_t d = dedupeChannels();
     Serial.printf("[store] all present, restore skipped (%lums)\n", (unsigned long)(millis() - t0));
     if (d) { snprintf(report, cap, "channels<-duplicates removed "); logs.add(LOG_INFO, "channels restored from duplicates removed"); }
     return;
   }
+  storeListingOver();                          // files are about to be put back
   Serial.printf("[store] something missing or unfinished, full restore check (%lums)\n", (unsigned long)(millis() - t0));
   auto note = [&](const char* what, const char* from) {
     if (from && w < cap) w += snprintf(report + w, cap - w, "%s<-%s ", what, from);

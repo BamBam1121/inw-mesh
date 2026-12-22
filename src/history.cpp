@@ -18,7 +18,6 @@ static const char* REGION_PATH = "/hist_region.bin";   // History::region(), Git
 struct StatusRec { uint32_t id; uint8_t status, attempts, repeats; uint16_t rtt10; } __attribute__((packed));
 
 bool storeMayHave(const char* path);     // dataio.cpp
-void storeListingOver();
 bool History::begin() {
   // A tidy-up (compact) cut off between removing the old log and renaming the new one
   // into its place: the new one is whole (it was checked before the old one went).
@@ -36,7 +35,6 @@ bool History::begin() {
   loadRegions();
   t[2] = millis();
   _rescued = rescue(false);       // lost messages back from any copy there is (history_rescue.cpp)
-  storeListingOver();
   Serial.printf("[history] log %lums, marks and routes %lums, copies %lums\n", (unsigned long)(t[1] - t[0]),
                 (unsigned long)(t[2] - t[1]), (unsigned long)(millis() - t[2]));
   return true;
@@ -162,6 +160,7 @@ void History::saveSides() {
   if (s & 1) saveRoutes();
   if (s & 2) saveRegions();
 }
+void inwLogBroken() { history.logBroken(); }     // from the loop: inwStoreTick()
 void inwBeforeFlush() { history.saveSides(); }   // tools/patch_meshcore.py, inwStoreFlush()
 
 void History::tidyTick(bool dark) {
@@ -190,7 +189,6 @@ bool History::writeWhole(bool giveWay) {
     memcpy(buf + o, at(i), sizeof(HistMsg));
     o += sizeof(HistMsg);
   }
-  inwDropPath(LOG_PATH);          // queued appends are in what is written here
   File f = SPIFFS.open("/hist.tmp", FILE_WRITE);
   if (!f) { free(buf); Serial.println("[history] save: /hist.tmp would not open"); return false; }
   // In pieces: one write of the whole log (~180 kB) comes back with nothing written on
@@ -213,9 +211,17 @@ bool History::writeWhole(bool giveWay) {
     SPIFFS.remove("/hist.tmp");
     return false;
   }
-  SPIFFS.remove(LOG_PATH);
-  SPIFFS.rename("/hist.tmp", LOG_PATH);
-  return true;
+  // Queued records are in what was written. Dropped only now: before it, a store too full for
+  // the new copy lost them from the old log as well.
+  inwDropPath(LOG_PATH);
+  bool ok = false;
+  for (int i = 0; i < 3 && !ok; i++) {
+    if (i) delay(50);
+    SPIFFS.remove(LOG_PATH);
+    ok = SPIFFS.rename("/hist.tmp", LOG_PATH);
+  }
+  if (!ok) { logs.add(LOG_WARN, "msgs: tidied log not renamed"); _wantTidy = true; }   // a start finds /hist.tmp
+  return ok;
 }
 
 uint32_t History::add(const ConvKey& k, uint8_t flags, uint8_t status, const char* sender,

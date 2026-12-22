@@ -6,6 +6,7 @@
 
 // dataio.cpp. nullptr: not there, empty or not read whole. free() it.
 uint8_t* storeSlurp(const char* path, size_t& len);
+bool storeMissing(const char* path);       // the start's one listing shows it isn't there
 
 struct StoreReader {
   uint8_t* buf = nullptr;
@@ -13,7 +14,7 @@ struct StoreReader {
   File f;                                  // the old way, when that didn't work
   explicit StoreReader(const char* path) {
     buf = storeSlurp(path, len);
-    if (!buf) f = SPIFFS.open(path, FILE_READ);
+    if (!buf && !storeMissing(path)) f = SPIFFS.open(path, FILE_READ);
   }
   ~StoreReader() { close(); }
   StoreReader(const StoreReader&) = delete;

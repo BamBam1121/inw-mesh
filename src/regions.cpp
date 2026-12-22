@@ -1,5 +1,6 @@
 #include "regions.h"
 #include <SPIFFS.h>
+#include "store_reader.h"
 #include <helpers/TransportKeyStore.h>
 #include "node.h"
 #include "app.h"
@@ -234,10 +235,10 @@ void Scan::sort() {
 void begin() {
   s_nch = 0;
   s_nlist = 0;
-  File f = SPIFFS.open(CH_PATH, FILE_READ);
+  StoreReader f(CH_PATH);
   if (f) {
     const size_t len = f.size();
-    if (len % sizeof(Entry) == 0 && len <= sizeof(s_ch) && f.read((uint8_t*)s_ch, len) == (int)len)
+    if (len % sizeof(Entry) == 0 && len <= sizeof(s_ch) && f.read((uint8_t*)s_ch, len) == len)
       s_nch = len / sizeof(Entry);
     f.close();
   }
@@ -247,10 +248,10 @@ void begin() {
     if (s_ch[i].name[0] && s_ch[i].name[0] != '*') s_ch[k++] = s_ch[i];   // "*" was a beta's per-channel "whole mesh" (flood)
   }
   s_nch = k;
-  File g = SPIFFS.open(LIST_PATH, FILE_READ);
+  StoreReader g(LIST_PATH);
   if (g) {
     const size_t len = g.size();
-    if (len % sizeof(s_list[0]) == 0 && len <= sizeof(s_list) && g.read((uint8_t*)s_list, len) == (int)len)
+    if (len % sizeof(s_list[0]) == 0 && len <= sizeof(s_list) && g.read((uint8_t*)s_list, len) == len)
       s_nlist = len / sizeof(s_list[0]);
     g.close();
   }

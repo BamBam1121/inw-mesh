@@ -36,6 +36,7 @@ const char* sdTest(const char* what);   // developer build: info | ls | keep | g
 // Before nodeBegin(): make sure the SPIFFS store has everything it should.
 // Writes a human-readable summary line into `report`.
 void importBeforeNode(char* report, size_t cap);
+void storeListingOver();     // after nodeBegin(): the start's one listing of the store is forgotten
 // After nodeBegin(): apply name/radio/position from a JSON export once.
 void importPrefsAfterNode(char* report, size_t cap);
 
