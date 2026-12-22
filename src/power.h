@@ -17,6 +17,8 @@ namespace power {
 
   // Battery saver
   bool saver();
+  void restoreSaver();            // at boot, before Wi-Fi: saver as it was before the restart
+  bool wifiMustWait();            // battery too flat to start Wi-Fi; it starts once charging
   void setSaver(bool on);         // manual; turning it off keeps it off until the next low battery
 
   // Independent CPU saver: does not disable GPS, BLE or Wi-Fi. Opt-in, saved

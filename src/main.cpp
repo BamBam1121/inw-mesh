@@ -2185,6 +2185,7 @@ void setup() {
   ext::begin();                                  // sensors on the top header, IO9
   motion::begin();                               // raise to wake, face down, man-down
   bootStep("motion", strcmp(motion::state(), "not responding"), motion::state());
+  power::restoreSaver();
   wifi::begin();
   s_bootStep = BOOT_STEPS - 1;
   bootStep("ready", true);

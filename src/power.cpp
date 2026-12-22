@@ -1,4 +1,5 @@
 #include "power.h"
+#include <Preferences.h>
 #include "battery_schedule.h"
 #include <math.h>
 #include "app.h"
@@ -126,17 +127,44 @@ const char* chargeStatus() {
 }
 
 // ---- battery saver ------------------------------------------------------------------------
-static void enterSaver(bool automatic) {
+// On, or turned off by hand while low, is kept across restarts (GitHub #17): it lived
+// only in RAM, so a restart ended the saver and everything it had off came back on.
+// Its own key, not a UiSettings field: the three boards' settings differ in layout.
+static void keepSaver() {
+  const uint8_t v = s_saver ? 1 : s_dismissed ? 2 : 0;
+  Preferences p;
+  if (!p.begin("inw-power", false)) return;
+  if (p.getUChar("saver", 0) != v) p.putUChar("saver", v);
+  p.end();
+}
+
+// Wi-Fi's start pulls more than a flat cell can give. Two pagers under 2.95 V crashed
+// inside the Wi-Fi driver seconds after starting it, so it waits for
+// some charge (one of them was on the charger already: being plugged in is not enough).
+static bool s_wifiHeld = false;
+bool wifiMustWait() {
+  s_wifiHeld = battery.present() && battery.hasReading() && battery.millivolts() < 3300;
+  if (s_wifiHeld) logs.add(LOG_WARN, "wifi waits: battery at %umV", battery.millivolts());
+  return s_wifiHeld;
+}
+static void wifiHeldTick() {
+  if (!s_wifiHeld || battery.millivolts() < 3400) return;
+  s_wifiHeld = false;
+  if (ui_settings.wifiOn && !s_saver) wifi::setEnabled(true);   // saver on: exitSaver() starts it
+}
+
+static void enterSaver(bool automatic, bool atBoot = false) {
   if (s_saver) return;
   s_saver = true;
-  s_wifiWas = wifi::enabled();
+  s_wifiWas = wifi::enabled() || ui_settings.wifiOn;   // at boot it is wanted but not started yet
   s_bleWas = bleEnabled();
-  if (s_wifiWas) wifi::setEnabled(false);
+  if (wifi::enabled()) wifi::setEnabled(false);
   if (s_bleWas) bleSetEnabled(false);
   if (ui_settings.gpsOn) gpsPower(false);
   app::applyDisplay();
   nav.statusChanged();
-  logs.add(LOG_INFO, "battery saver on at %u%%%s", battery.percent(), automatic ? "" : " (manual)");
+  logs.add(LOG_INFO, "battery saver on at %u%%%s", battery.percent(), atBoot ? " (kept from before the restart)" : automatic ? "" : " (manual)");
+  if (atBoot) return;                       // they know: no banner at every start
   // The motion sensor stops by itself (motion.cpp watches saver()).
   nav.banner("Battery saver on", "gps, bluetooth, wi-fi and raise to wake are off. messages still work.", 6000);
 }
@@ -155,17 +183,30 @@ static void exitSaver(const char* why) {
 
 bool saver() { return s_saver; }
 
+// Before Wi-Fi starts, with the node (and Bluetooth) already up.
+void restoreSaver() {
+  Preferences p;
+  if (!p.begin("inw-power", true)) return;    // never used: no such store yet
+  const uint8_t v = p.getUChar("saver", 0);
+  p.end();
+  if (v == 2) s_dismissed = true;
+  if (v == 1 && !(battery.pluggedIn() && battery.percent() >= 80)) enterSaver(false, true);
+}
+
 void setSaver(bool on) {
   if (on) { s_dismissed = false; enterSaver(false); }
   else { exitSaver("turned off"); s_dismissed = true; }
+  keepSaver();
 }
 
 static void saverTick() {
+  const bool was = s_saver, wasDismissed = s_dismissed;
   const uint8_t pct = battery.percent();
   const bool plugged = battery.pluggedIn();
   if (s_dismissed && (plugged || pct > ui_settings.saverPct + 5)) s_dismissed = false;
   if (!s_saver && ui_settings.autoSaver && !s_dismissed && !plugged && pct && pct <= ui_settings.saverPct) enterSaver(true);
   if (s_saver && plugged && pct >= 80) exitSaver("charged to 80%");
+  if (was != s_saver || wasDismissed != s_dismissed) keepSaver();
 }
 
 // Nearly flat and not charging: put everything on flash now, once, rather than
@@ -211,6 +252,7 @@ void tick(bool batteryUpdated) {
   if (!changed && !batteryUpdated) return;
   chargeTick();
   saverTick();
+  wifiHeldTick();
   lowBatterySave();
   criticalPowerOff();
 }

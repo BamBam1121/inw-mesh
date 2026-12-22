@@ -1,4 +1,5 @@
 #include "netwifi.h"
+#include "power.h"
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include "tls_client.h"   // WiFiClientSecure without its stray close(0)
@@ -158,7 +159,7 @@ static void connectNext() {
 void begin() {
   load();
   WiFi.onEvent(onEvent);
-  if (ui_settings.wifiOn) setEnabled(true);
+  if (ui_settings.wifiOn && !power::saver() && !power::wifiMustWait()) setEnabled(true);
 }
 
 void setEnabled(bool on) {

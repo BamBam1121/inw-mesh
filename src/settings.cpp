@@ -62,7 +62,12 @@ void UiSettings::save() {
   p.putUChar("ver", VERSION);
   // A blob that won't write (a full or damaged NVS) would bring back defaults - and
   // the first-start setup - at every start, with nothing to say why. Say it.
-  if (p.putBytes("blob", this, sizeof(UiSettings)) != sizeof(UiSettings)) {
+  // The old blob must not stay behind either: the next start would load it and undo the
+  // change without a word, with the newer flash copy never looked at (GitHub #17).
+  // Removing it also makes room, so the second try usually works.
+  bool saved = p.putBytes("blob", this, sizeof(UiSettings)) == sizeof(UiSettings);
+  if (!saved) { p.remove("blob"); saved = p.putBytes("blob", this, sizeof(UiSettings)) == sizeof(UiSettings); }
+  if (!saved) {
     Serial.println("[ui] settings NOT saved to NVS (full or damaged?): the flash copy stands in");
     logs.add(LOG_WARN, "settings not saved to nvs");
   }
