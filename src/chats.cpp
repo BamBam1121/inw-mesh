@@ -148,7 +148,6 @@ public:
       headText(title, sub);
       if (strcmp(title, _title) || strcmp(sub, _sub)) dirty = true;
     }
-    if (_revealId && millis() - _revealAt < REVEAL_MS + 60) dirty = true;   // the decrypt effect
   }
 
   void setCompose(const String& s) { _compose = s; _cur = -1; _spaceAt = -1; _sel = -1; dirty = true; }
@@ -302,18 +301,26 @@ public:
   // going back through a long chat heavy.
   int slideRows(int (&y)[4]) override {
     _shift = Shift();
-    if (_sel != _drawnSel) return moved(y);
-    if (!_box) return 0;
+    if (_revealId && _revealTo <= 0 && revealStep() < 0) _revealId = 0;      // clear by now, and out of sight
+    const bool clears = _revealId && _revealTo > 0;
+    if (_sel != _drawnSel) {
+      if (clears) { dirty = true; return 0; }
+      return moved(y);
+    }
+    int n = 0;
+    // A message decrypting: its bubble alone, each time it has come a little further.
+    if (clears && revealStep() != _revealWas) { y[0] = _revealY; y[1] = _revealTo; n = 1; }
+    if (!_box) return n;
     _box = false;
-    y[0] = composeTop(); y[1] = L::H;
-    return 1;
+    y[n * 2] = composeTop(); y[n * 2 + 1] = L::H;
+    return n + 1;
   }
   Shift shifted() override { return _shift; }
   void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; _hi = y1; draw(g); _lo = 0; _hi = L::H; }
 
   void draw(Canvas& g) override {
     const int bottom = composeTop();
-    if (_lo <= 0) { _drawnSel = _sel; _box = false; }
+    if (_lo <= 0) { _drawnSel = _sel; _box = false; _revealTo = 0; }
     if (_lo < L::BODY_Y) {
       headText(_title, _sub);
       drawHeader(g, _title, _sub);
@@ -365,12 +372,12 @@ private:
 
   // The wheel went to another message: that one is now the lowest, so the messages are where
   // they were but for some rows up or down. Those are moved, and drawn are only the ones that
-  // came into view, the two whose outline changed, and what lies low down ("3 newer").
+  // came into view, the two whose outline changed, and the box with its "3 newer".
   int moved(int (&y)[4]) {
     Canvas& g = nav.ruler();
     const int bottom = composeTop();
     const int was = _drawnSel >= 0 && _drawnSel < _n ? _drawnSel : _n - 1, now = _sel >= 0 ? _sel : _n - 1;
-    const bool box = _box || (_drawnSel < 0) != (_sel < 0);
+    const bool box = _box || was != now || (_drawnSel < 0) != (_sel < 0);
     _drawnSel = _sel; _box = false;
     int apart = 0, wasH = 0, nowH = 0;                  // from the foot of the one to the foot of the other
     for (int i = max(was, now); i >= min(was, now); i--) {
@@ -386,7 +393,7 @@ private:
     const int wasGoes = now <= was ? nowY + apart : nowY - apart;      // the foot of the one that was lowest
     const int dy = wasGoes - wasY, foot = box ? L::H : bottom;
     if (abs(dy) >= bottom - TOP) { y[0] = TOP; y[1] = foot; return 1; }
-    int low = min(bottom - 22 + min(dy, 0), nowY - nowH - 1);
+    int low = min(bottom + min(dy, 0), nowY - nowH - 1);
     if (now > was) low = min(low, wasGoes - wasH - 1);
     low = max(low, TOP);
     _shift.y0 = TOP; _shift.y1 = bottom; _shift.dy = dy;
@@ -409,6 +416,7 @@ private:
     const int anchor = _sel >= 0 ? _sel : _n - 1;
     int y = anchorY(g, anchor, bottom);
     _posN = 0;
+    if (_revealId) _revealWas = revealStep();
     // If a selection is scrolled up, keep a little of the next message visible.
     for (int i = anchor; i >= 0 && y > top; i--) {
       HistMsg* m = history.find(_ids[i]);
@@ -417,11 +425,6 @@ private:
       y -= 4;
       if (newAbove(i)) y -= drawNewDivider(g, y);
     }
-    }
-    if (_sel >= 0 && _sel < _n - 1) {
-      char more[24];
-      snprintf(more, sizeof(more), "%d newer", _n - 1 - _sel);
-      drawPill(g, L::W - 90, bottom - 22, 80, 18, t.greenDim, t.white, more);
     }
   }
 
@@ -491,15 +494,15 @@ private:
       ty += 17;
     }
     g.setTextColor(t.white, bg);
-    scrambleIfNew(m.id, text);                        // a new arrival decrypts in front of you
+    if (m.id == _revealId) { _revealY = max(y - 1, TOP); _revealTo = min(y + h + 1, composeTop()); }
+    const int shown = shownSoFar(m.id, text);         // a new arrival decrypts in front of you
     g.setFont(chatFont());
     richEmojiDrop(chatEmojiDrop(g));
-    {
-      ClipIn clip(g, x + 2, y, w - 4, h);             // the random letters can be wider than the real ones
-      for (int i = 0; i < nl; i++) {
-        drawRich(g, text + st[i], x + 8, ty, ln[i]);
-        ty += lh;
-      }
+    int k = 0;
+    for (int i = 0; i < nl; i++) {
+      if (shown < 0) drawRich(g, text + st[i], x + 8, ty, ln[i]);
+      else drawDecrypting(g, text + st[i], ln[i], x + 8, ty, shown, k);
+      ty += lh;
     }
     richEmojiDrop(0);
     g.setFont(&fonts::Font2);
@@ -546,7 +549,8 @@ private:
   }
 
   // ---- animation: what changed since the last look, and where it's on screen ----
-  static constexpr uint32_t REVEAL_MS = 650;
+  static constexpr uint32_t REVEAL_MS = 650, REVEAL_STEP = 33;
+  int _revealWas = 0, _revealY = 0, _revealTo = 0;     // as in the last picture: how far, and its bubble's rows (0: not in it)
   struct Seen { uint32_t id; uint8_t status, repeats; };
   struct Pos  { uint32_t id; int16_t x, y; };
   Seen _seen[16] = {};
@@ -603,23 +607,50 @@ private:
   }
 
   // While a new message is decrypting, each character not yet revealed shows as
-  // a random glyph from the theme's set; the reveal sweeps left to right.
-  void scrambleIfNew(uint32_t id, char* text) {
-    if (id != _revealId) return;
+  // a random glyph from the theme's set; the reveal sweeps left to right. How many of
+  // its characters can be read by now; -1: all of it, it isn't new.
+  int shownSoFar(uint32_t id, const char* text) {
+    if (id != _revealId) return -1;
+    const int at = _revealWas;                        // all of a picture is of one moment
+    if (at < 0) { _revealId = 0; return -1; }
+    int len = 0;
+    for (const char* p = text; *p; p++) {
+      if ((*p == 0x01 || *p == 0x02) && p[1]) p++;    // an emoji: two bytes, shown whole all along
+      else if ((uint8_t)*p >= 0x20) len++;
+    }
+    return len * at * (int)REVEAL_STEP / (int)REVEAL_MS;
+  }
+  // How far it has come, in steps of a picture's time; -1: all of it.
+  int revealStep() const {
     const uint32_t age = millis() - _revealAt;
-    if (age >= REVEAL_MS) { _revealId = 0; return; }
+    return age >= REVEAL_MS ? -1 : (int)(age / REVEAL_STEP);
+  }
+
+  // One line of it. Every glyph stands in the place of the letter it hides and is no wider,
+  // so the line never sticks out of its bubble and the words don't shift as they come clear.
+  void drawDecrypting(Canvas& g, const char* s, int n, int x, int y, int shown, int& k) {
     static const char* SETS[] = {"0123456789abcdef", "#%&@$=", "*+x~^o", ".:*+~'"};
+    static const char* NARROW = ":'.";                // for an i or an l
     const char* set = SETS[nav.theme().style & 3];
     const int setN = strlen(set);
-    int len = 0;
-    for (const char* p = text; *p; p++) if ((uint8_t)*p >= 0x20) len++;
-    const int shown = (int)(len * (age / (float)REVEAL_MS));
-    uint32_t seed = (age / 50) * 2654435761u + id;
-    int k = 0;
-    for (char* p = text; *p; p++) {
-      if (*p == 0x01 || *p == 0x02) { if (p[1]) p++; continue; }   // emoji markers stay whole
-      if ((uint8_t)*p < 0x21) { if ((uint8_t)*p >= 0x20) k++; continue; }
-      if (k++ >= shown) { seed = seed * 1103515245u + 12345u; *p = set[(seed >> 16) % setN]; }
+    uint32_t seed = (uint32_t)(_revealWas * (int)REVEAL_STEP / 50) * 2654435761u + _revealId + k * 7919u;
+    int from = 0;
+    for (int i = 0, step; i < n; i += step, from = richWidth(g, s, i)) {
+      step = (s[i] == 0x01 || s[i] == 0x02) && i + 1 < n ? 2 : 1;
+      if (step == 2) { drawRich(g, s + i, x + from, y, 2); continue; }
+      if ((uint8_t)s[i] < 0x20) continue;
+      char c[2] = {s[i], 0};
+      if (k++ >= shown && s[i] != ' ') {
+        const int cell = richWidth(g, s, i + 1) - from;
+        seed = seed * 1103515245u + 12345u;
+        const int r = (seed >> 16) & 0x7FFF;
+        c[0] = 0;
+        for (int t = 0; t < setN && !c[0]; t++) { const char o[2] = {set[(r + t) % setN], 0}; if ((int)g.textWidth(o) <= cell) c[0] = o[0]; }
+        for (int t = 0; t < 3 && !c[0]; t++) { const char o[2] = {NARROW[(r + t) % 3], 0}; if ((int)g.textWidth(o) <= cell) c[0] = o[0]; }
+        if (c[0]) g.drawString(c, x + from + (cell - (int)g.textWidth(c)) / 2, y);
+        continue;
+      }
+      g.drawString(c, x + from, y);
     }
   }
 
@@ -650,8 +681,23 @@ private:
 
   void drawCompose(Canvas& g, int y) {
     const Theme& t = nav.theme();
-    const int x = 6, w = L::W - 12, h = composeH();
+    const int x = 6, h = composeH();
+    int w = L::W - 12;
     y += 2;
+    // Scrolled back: how many are under what is shown, beside the typing bar, which makes
+    // room. It lay over the last message's words when it was in the page.
+    const bool behind = _sel >= 0 && _sel < _n - 1;
+    if (behind) {
+      char more[24];
+      snprintf(more, sizeof(more), "%d newer", _n - 1 - _sel);
+      g.setFont(&fonts::Font2);
+      const int bw = g.textWidth(more) + 34, bx = L::W - 6 - bw, cy = y + h / 2;
+      w = bx - 6 - x;
+      g.fillRoundRect(bx, y, bw, h, 12, t.greenDim);
+      g.setTextColor(t.white, t.greenDim);
+      g.drawString(more, bx + 11, y + (h - 16) / 2);
+      g.fillTriangle(bx + bw - 17, cy - 2, bx + bw - 9, cy - 2, bx + bw - 13, cy + 3, t.white);   // down there
+    }
     g.fillRoundRect(x, y, w, h, 12, t.panel);
     g.drawRoundRect(x, y, w, h, 12, _sel < 0 ? t.greenDim : t.line);
     // What you type is in the chat text size; the hint and the count stay small.
@@ -664,9 +710,12 @@ private:
       char nm[28];
       convName(_key, nm, sizeof(nm));
       snprintf(ph, sizeof(ph), "message %s", nm);
-      drawUtf8(g, ph, x + 12, ty, w - 180);
+      if (behind) {                                     // the way back to the newest, in one press
+        g.setFont(&fonts::Font2);
+        g.drawString("press: actions", x + 12, smallY);
+      } else drawUtf8(g, ph, x + 12, ty, w - 180);
       g.setFont(&fonts::Font2);
-      const char* hint = _sel >= 0 ? "press: actions" : "press: emoji + replies";
+      const char* hint = behind ? "backspace: newest" : _sel >= 0 ? "press: actions" : "press: emoji + replies";
       g.drawString(hint, x + w - 12 - g.textWidth(hint), smallY);
       if (_sel < 0 && _caret) g.fillRect(x + 10, ty + 1, 2, caretH, t.green);
       return;
@@ -1085,7 +1134,10 @@ public:
   bool wantsAllKeys() override { return true; }
   void resume() override { rebuild(); dirty = true; }
   void tick() override {
-    if (history.gen != _hgen || (g_node && g_node->contactsGen() != _cgen && millis() - _built > 3000)) {
+    if (app::dark()) return;                 // nobody looks: once, when it is lit again
+    // A contact heard changes nothing here but a new name, and names are looked for among all
+    // of them, a chat at a time: on a busy mesh that was every three seconds.
+    if (history.gen != _hgen || (g_node && g_node->contactsGen() != _cgen && millis() - _built > 15000)) {
       rebuild(); dirty = true;
     }
   }
@@ -1201,11 +1253,12 @@ private:
     e.key = k;
     strlcpy(e.name, name, sizeof(e.name));
     e.kind = kind;
-    HistMsg* m = history.last(k);
+    const History::Chat* c = history.chat(k);
+    HistMsg* m = c ? c->last : nullptr;
     e.lastTs = m ? m->ts : 0;
     e.lastId = m ? m->id : 0;
-    e.unread = history.unread(k);
-    e.mention = history.hasMention(k);
+    e.unread = c ? c->unread : 0;
+    e.mention = c && c->mention;
     if (m) {
       const bool out = m->flags & HF_OUT;
       if (out) snprintf(e.preview, sizeof(e.preview), "you: %s", m->text);
@@ -1233,13 +1286,13 @@ private:
       if (!g_node->getChannel(i, ch) || !ch.name[0]) continue;
       add(ConvKey::channel(ch.channel.secret), i, ch.name, 10);
     }
-    ConvKey keys[64];
-    const uint16_t n = history.conversations(keys, 64);
-    for (uint16_t i = 0; i < n; i++) {
-      if (keys[i].type != CONV_CONTACT) continue;
+    uint16_t n;
+    const History::Chat* had = history.chats(n);
+    for (uint16_t i = 0; i < min<uint16_t>(n, 64); i++) {
+      if (had[i].k.type != CONV_CONTACT) continue;
       char nm[32]; uint8_t kind;
-      convName(keys[i], nm, sizeof(nm), &kind);
-      add(keys[i], -1, nm, kind);
+      convName(had[i].k, nm, sizeof(nm), &kind);
+      add(had[i].k, -1, nm, kind);
     }
     // Most recent activity first; channels with no traffic keep their slot order. The
     // ones kept at the top come before all of them, in the same order among themselves.
