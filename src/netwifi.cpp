@@ -9,6 +9,7 @@
 #include <esp_heap_caps.h>
 #include "settings.h"
 #include "logstore.h"
+#include "wifiswitch.h"
 #include "backlight.h"
 #include "app.h"           // dimmer.asleep(): back off harder while nobody's looking
 
@@ -21,7 +22,8 @@ struct Saved { char ssid[33]; char pass[65]; };
 static Saved s_saved[SAVED_MAX];
 static Saved s_test;                         // a one-off join from USB (dev builds), never stored
 static uint8_t s_count = 0;
-static bool s_on = false, s_scanning = false;
+static WifiSwitch s_switch;                  // on or off, and the radio on its way there
+static bool s_scanning = false;
 static int s_scanResults = -1;
 static uint8_t s_try = 0;
 static uint32_t s_nextTry = 0;
@@ -176,58 +178,47 @@ void begin() {
 }
 
 // Starting the Wi-Fi radio takes about a second, and done from the loop that is a second
-// with the screen frozen under the switch that was just pressed. In the background the start runs in a task
-// of its own and tick() waits for it; anything that needs the radio at once
-// (a scan, a join) waits for it too.
-static volatile bool s_starting = false;
+// with the screen frozen under the switch that was just pressed. In the background it is
+// started and stopped in a task of its own and tick() waits for it; anything that needs the
+// radio at once (a scan, a join) waits for it too.
 static void radioUp() {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(true);                   // modem sleep: coexists with BLE, saves power
   WiFi.setAutoReconnect(false);          // we pick the network ourselves
-}
-static void startTask(void*) {
-  radioUp();
-  if (!s_on) { WiFi.disconnect(true); WiFi.mode(WIFI_OFF); }   // switched off again meanwhile
   s_nextTry = millis();
-  s_starting = false;
+}
+static void radioDown() {
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+}
+static void switchTask(void*) {
+  s_switch.work(radioUp, radioDown);
   vTaskDelete(nullptr);
 }
-static void waitStarted() { while (s_starting) delay(10); }
+static void waitStarted() { while (s_switch.busy()) delay(10); }
 
 void setEnabled(bool on, bool background) {
-  if (on == s_on) return;
+  if (on == s_switch.on()) return;
   if (on && power::wifiMustWait()) return;   // battery too flat: power.cpp starts it once it can
-  s_on = on;
   s_misses = 0;                          // a fresh start: try straight away again
-  if (on) {
-    if (s_starting) { logs.add(LOG_INFO, "wifi on"); return; }   // the task under way finishes the job
-    s_starting = true;
-    if (!background || xTaskCreatePinnedToCore(startTask, "wifiup", 4096, nullptr, 1, nullptr, 0) != pdPASS) {
-      radioUp();
-      s_starting = false;
-    }
-    s_nextTry = millis();
-    logs.add(LOG_INFO, "wifi on");
-  } else {
+  if (!on) {
     s_joinSlot = -1;
     s_scanning = s_scanWanted = false;
     s_wasConnected = false;
-    if (s_starting) { logs.add(LOG_INFO, "wifi off"); return; }  // the task sees s_on and turns it off
-    WiFi.disconnect(true);
-    WiFi.mode(WIFI_OFF);
-    s_wasConnected = false;
-    logs.add(LOG_INFO, "wifi off");
   }
+  logs.add(LOG_INFO, on ? "wifi on" : "wifi off");
+  if (!s_switch.set(on)) return;         // the task under way sees to it
+  if (!background || xTaskCreatePinnedToCore(switchTask, "wifiup", 4096, nullptr, 1, nullptr, 0) != pdPASS) s_switch.work(radioUp, radioDown);
 }
 
-bool enabled() { return s_on; }
-bool connected() { return s_on && !s_starting && WiFi.status() == WL_CONNECTED; }
+bool enabled() { return s_switch.on(); }
+bool connected() { return s_switch.on() && !s_switch.busy() && WiFi.status() == WL_CONNECTED; }
 const char* ssid() { static char b[33]; strlcpy(b, connected() ? WiFi.SSID().c_str() : "", sizeof(b)); return b; }
 
 const char* statusText() {
   static char b[64];
-  if (!s_on) return "off";
+  if (!s_switch.on()) return "off";
   if (connected()) {
     snprintf(b, sizeof(b), "%s  %s  %d dBm", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
     return b;
@@ -245,21 +236,21 @@ const char* statusText() {
 }
 
 const char* shortStatus() {
-  if (!s_on) return "off";
+  if (!s_switch.on()) return "off";
   if (connected()) return ssid();
   if (s_joinSlot < 0 && s_lastSlot >= 0 && s_result[s_lastSlot] > J_OK) return resultText(s_result[s_lastSlot]);
   return "searching";
 }
 
 const char* savedState(uint8_t i) {
-  if (!s_on || i >= s_count) return "";
+  if (!s_switch.on() || i >= s_count) return "";
   if (connected() && WiFi.SSID() == s_saved[i].ssid) return "connected";
   if (s_joinSlot == i) return "joining...";
   return s_result[i] > J_OK ? resultText(s_result[i]) : "";
 }
 
 void tick() {
-  if (!s_on || s_starting) return;
+  if (!s_switch.on() || s_switch.busy()) return;
   const bool c = WiFi.status() == WL_CONNECTED;
 
   // How the join under way ended. Wrong passwords are retried less often: every
@@ -332,8 +323,8 @@ void save(const char* ss, const char* pass) {
   strlcpy(s_saved[slot].ssid, ss, sizeof(s_saved[slot].ssid));
   strlcpy(s_saved[slot].pass, pass, sizeof(s_saved[slot].pass));
   store();
-  if (!s_on) { ui_settings.wifiOn = true; ui_settings.save(); setEnabled(true); }
-  if (!s_on) return;                            // held back: saved, and joined when it starts
+  if (!s_switch.on()) { ui_settings.wifiOn = true; ui_settings.save(); setEnabled(true); }
+  if (!s_switch.on()) return;                            // held back: saved, and joined when it starts
   waitStarted();
   s_result[slot] = J_NONE;
   s_misses = 0;
@@ -356,8 +347,8 @@ void forget(uint8_t i) {
 }
 
 void startScan() {
-  if (!s_on) setEnabled(true);
-  if (!s_on) { s_scanning = s_scanWanted = false; s_scanResults = 0; return; }   // held back
+  if (!s_switch.on()) setEnabled(true);
+  if (!s_switch.on()) { s_scanning = s_scanWanted = false; s_scanResults = 0; return; }   // held back
   waitStarted();
   s_scanResults = -1;
   s_scanning = s_scanWanted = true;
@@ -371,7 +362,7 @@ void testJoin(const char* ss, const char* pass) {
   strlcpy(s_test.ssid, ss, sizeof(s_test.ssid));
   strlcpy(s_test.pass, pass, sizeof(s_test.pass));
   s_result[SAVED_MAX] = J_NONE;
-  if (!s_on) setEnabled(true);
+  if (!s_switch.on()) setEnabled(true);
   waitStarted();
   s_scanning = s_scanWanted = false;
   WiFi.disconnect();

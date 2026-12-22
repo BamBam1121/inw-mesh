@@ -325,14 +325,16 @@ static String s_bgBody, s_bgPath;           // what is being posted; the stored 
 static const char* s_bgUrl = URL;
 bool posting() { return s_bg == 1; }
 static void postTask(void*) {
-  s_bg = post(s_bgBody, s_bgUrl) ? 2 : 3;
+  const uint8_t r = post(s_bgBody, s_bgUrl) ? 2 : 3;
+  __sync_synchronize();
+  s_bg = r;
   vTaskDelete(nullptr);
 }
 // The next waiting report, start to finish: 2 sent (and removed), 3 not sent, 4 there
 // was none, 5 an empty one cleared away. s_bgCount: how many were waiting when it looked.
 static volatile int16_t s_bgCount = 0;
 static String withName(const String& body);
-static void sendNextTask(void*) {
+static uint8_t sendNext() {
   String path;
   int16_t n = 0;
   File root = SPIFFS.open("/");
@@ -350,7 +352,12 @@ static void sendNextTask(void*) {
     else if (post(withName(body), URL)) { SPIFFS.remove(path); result = 2; }
     else result = 3;
   }
-  s_bg = result;
+  return result;
+}
+static void sendNextTask(void*) {
+  const uint8_t r = sendNext();              // everything it holds is let go in there: a deleted task runs no destructors
+  __sync_synchronize();
+  s_bg = r;
   vTaskDelete(nullptr);
 }
 

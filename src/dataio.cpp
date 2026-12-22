@@ -925,7 +925,7 @@ void importBeforeNode(char* report, size_t cap) {
   long szContacts = -1, szChannels = -1, szPrefs = -1, szHist = -1, szId = -1;
   bool leftovers = false, uiWins = false;
   const uint32_t t0 = millis();
-  char sideTmp[4][40];
+  char sideTmp[6][40];                        // five of them there are
   int nSide = 0;
   if (!s_scanned) storeScan();                 // wipePending() has usually just done it
   for (const auto& f : s_listed) {
@@ -946,7 +946,7 @@ void importBeforeNode(char* report, size_t cap) {
       // the writer had finished it and only the rename was missed, swap it in.
       // These files are only written after history.begin(), so nothing is mid-write.
       const bool side = !strncmp(p, "/hist_", 6) || !strcmp(p, "/regions.bin.tmp") || !strcmp(p, "/chregion.bin.tmp");
-      if (side && nSide < 4) strlcpy(sideTmp[nSide++], p, sizeof(sideTmp[0]));
+      if (side && nSide < 6) strlcpy(sideTmp[nSide++], p, sizeof(sideTmp[0]));
       else leftovers = true;
     }
   }
