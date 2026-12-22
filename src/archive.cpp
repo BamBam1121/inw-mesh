@@ -65,6 +65,12 @@ static void writeAll() {
 
 void tick(bool screenDark) {
   if (!s_n) return;
+  // No card: a look for one is a whole card start-up, and this asked every 10 s in the dark.
+  static uint32_t noCardAt = 0;
+  if (!sdMounted()) {
+    if (noCardAt && millis() - noCardAt < 300000) return;
+    noCardAt = millis() | 1;
+  } else noCardAt = 0;
   if (screenDark || s_n >= FLUSH_AT) writeAll();
 }
 

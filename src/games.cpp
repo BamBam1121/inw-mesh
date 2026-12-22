@@ -121,7 +121,6 @@ public:
     jump();
     return true;
   }
-  bool swipeBack() override { return !playing(); }
 #endif
 
 protected:

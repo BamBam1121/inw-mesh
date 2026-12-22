@@ -194,7 +194,20 @@ bool sosOn() { return s_sos; }
 static int sosChannel() {
   Preferences p;
   int idx = 0;
-  if (p.begin("inw-field", true)) { idx = p.getInt("sosch", 0); p.end(); }
+  uint8_t sec[6];
+  bool haveSec = false;
+  if (p.begin("inw-field", true)) {
+    idx = p.getInt("sosch", 0);
+    haveSec = p.getBytes("sossec", sec, 6) == 6;
+    p.end();
+  }
+  // Known by its key: the place in the list moves when another channel is left, and the
+  // SOS would have gone to whatever took it.
+  if (haveSec && g_node) {
+    const int at = g_node->findChannelBySecret(sec);
+    if (at >= 0) return at;
+    idx = -1;
+  }
   ChannelDetails ch;
   if (!g_node || !g_node->getChannel(idx, ch) || !ch.name[0]) {
     for (int i = 0; i < MAX_GROUP_CHANNELS; i++) if (g_node && g_node->getChannel(i, ch) && ch.name[0]) return i;
@@ -204,7 +217,18 @@ static int sosChannel() {
 }
 static void setSosChannel(int idx) {
   Preferences p;
-  if (p.begin("inw-field", false)) { p.putInt("sosch", idx); p.end(); }
+  ChannelDetails ch;
+  if (!g_node || !g_node->getChannel(idx, ch) || !p.begin("inw-field", false)) return;
+  p.putInt("sosch", idx);
+  p.putBytes("sossec", ch.channel.secret, 6);
+  p.end();
+}
+// Chosen before it was kept by its key: written down once, at start-up, while the place is right.
+void pinSosChannel() {
+  Preferences p;
+  int idx = -1;
+  if (p.begin("inw-field", true)) { if (p.isKey("sosch") && !p.isKey("sossec")) idx = p.getInt("sosch", -1); p.end(); }
+  if (idx >= 0) setSosChannel(idx);
 }
 
 static void sosSend() {

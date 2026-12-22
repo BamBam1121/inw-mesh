@@ -328,7 +328,7 @@ bool app::powerOff(const char* why) {
   Serial.println("[power] off");
   Serial.flush();
   backlight.setLevel(0);
-  battery.shipMode();
+  for (int i = 0; i < 3 && !battery.shipMode(); i++) delay(20);   // one missed I2C read left it draining
   delay(3000);
   // Still running: USB went in at the last moment, or the charger didn't take
   // it. Sleep instead; the side button wakes it with a fresh boot.
@@ -2163,6 +2163,7 @@ void setup() {
 
   board.battReader = [] { return battery.millivolts(); };
   s_radioOk = nodeBegin();
+  field::pinSosChannel();
   if (!s_radioOk && radio_why[0]) snprintf(s_radioFault, sizeof(s_radioFault), "no radio answered (%s)", radio_why);
   char rinfo[48] = "";
   // radio_chip says which of the pager's two radios answered.

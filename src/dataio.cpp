@@ -436,6 +436,9 @@ static bool validStore(fs::FS& fs, const char* p, size_t rec) {
   return s >= rec && s % rec == 0;
 }
 
+// The card's contacts can really be restored: a whole number of records, readable now.
+bool sdMirrorGood() { return sdMount() && validStore(SD, "/inw/contacts3", CONTACT_REC); }
+
 // ---- starting afresh ------------------------------------------------------------
 // See dataio.h. NVS "inw-fresh" holds the marks:
 //   wipe   a wipe is wanted on the next start (1 keys kept, 2 everything)
@@ -590,7 +593,7 @@ void wipeNow(uint8_t level, void (*progress)(int done, int total)) {
   } else {
     if (p.begin("inw-keep", false)) { p.remove("ch"); p.end(); }        // the channels' safety copy
     if (p.begin("inw-notify", false)) { p.clear(); p.end(); }            // rules for chats that are gone
-    if (p.begin("inw-field", false)) { p.remove("sosch"); p.end(); }     // the SOS channel was one of them
+    if (p.begin("inw-field", false)) { p.remove("sosch"); p.remove("sossec"); p.end(); }     // the SOS channel was one of them
   }
   // Last, so a wipe cut short by the power is simply done again on the next start.
   if (p.begin("inw-fresh", false)) {
@@ -691,8 +694,28 @@ void keepEssentials() {
   p.end();
 }
 
+// A save the background writer gave up on (flash full, or it wouldn't write): MeshCore
+// takes it as done, so what changed stayed in memory only until the next change. Said in
+// the log, and tried again after 3 minutes.
+static uint8_t s_failed = 0;             // 1 contacts, 2 channels, 4 settings
+static uint32_t s_saveFailedAt = 0;
+void inwStoreFailed(const char* path) {
+  logs.add(LOG_WARN, "not saved: %s, trying again", path);
+  const uint8_t bit = !strcmp(path, "/contacts3") ? 1 : !strcmp(path, "/channels2") ? 2 : !strcmp(path, "/prefs.json") ? 4 : 0;
+  if (bit) { s_failed |= bit; s_saveFailedAt = millis(); }
+}
+static void retryFailedSaves() {
+  if (!s_failed || !g_node || millis() - s_saveFailedAt < 180000) return;
+  const uint8_t f = s_failed;
+  s_failed = 0;
+  if (f & 1) g_node->saveContactsNow();
+  if (f & 2) g_node->saveChannelsNow();
+  if (f & 4) g_node->savePrefsNow();
+}
+
 static volatile bool s_keepDue = false;
 void keepEssentialsIfDue() {
+  retryFailedSaves();
   if (!s_keepDue) return;
   s_keepDue = false;
   keepEssentials();
@@ -831,7 +854,11 @@ void importBeforeNode(char* report, size_t cap) {
     if (w < cap) w += snprintf(report + w, cap - w, "started fresh ");
   }
   note("contacts", restoreStore("contacts3", CONTACT_REC, backups));
-  const char* chFrom = restoreStore("channels2", CHANNEL_REC, backups);
+  // The copy in NVS follows every save; the ones on flash and card are from the last backup.
+  const char* chFrom = nullptr;
+  if (backups && !validStore(SPIFFS, "/channels2", CHANNEL_REC) && !validStore(SPIFFS, "/channels2.tmp", CHANNEL_REC) &&
+      restoreFromKeep("ch", "/channels2")) chFrom = "safety copy";
+  if (!chFrom) chFrom = restoreStore("channels2", CHANNEL_REC, backups);
   if (backups && !chFrom && !validStore(SPIFFS, "/channels2", CHANNEL_REC) && restoreFromKeep("ch", "/channels2")) chFrom = "safety copy";
   note("channels", chFrom);
   if (dedupeChannels()) note("channels", "duplicates removed");
@@ -840,8 +867,9 @@ void importBeforeNode(char* report, size_t cap) {
   // After "reset everything" the old name and radio settings stay gone.
   if (s_fresh < 2 && !SPIFFS.exists("/prefs.json")) {
     const char* from = nullptr;
-    if (!s_cardOld && sdMount() && fileSize(SD, "/inw/prefs.json") && copyFile(SD, "/inw/prefs.json", SPIFFS, "/prefs.json")) from = "sd mirror";
+    if (fileSize(SPIFFS, "/prefs.json.tmp") > 2 && SPIFFS.rename("/prefs.json.tmp", "/prefs.json")) from = "finished save";
     else if (restoreFromKeep("pr", "/prefs.json")) from = "safety copy";
+    else if (!s_cardOld && sdMount() && fileSize(SD, "/inw/prefs.json") && copyFile(SD, "/inw/prefs.json", SPIFFS, "/prefs.json")) from = "sd mirror";
     note("settings", from);
   }
   // Channels' region scopes (regions.h): read after this, so restored first.
@@ -857,10 +885,11 @@ void importBeforeNode(char* report, size_t cap) {
   // After "reset everything" no old key comes back from anywhere: the node makes a new one.
   if (s_fresh < 2 && !SPIFFS.exists("/identity/_main.id")) {
     const char* from = nullptr;
-    const bool onCard = !s_cardOld && sdMount() && SD.exists("/inw/identity/_main.id");
+    // Our own copy first: a card from another device would bring that one's key.
+    if (restoreFromKeep("id", "/identity/_main.id") && fileSize(SPIFFS, "/identity/_main.id") >= 96) from = "safety copy";
+    const bool onCard = !from && !s_cardOld && sdMount() && SD.exists("/inw/identity/_main.id");
     for (int i = 0; onCard && !from && i < 3; i++)
       if (sdMount() && copyFile(SD, "/inw/identity/_main.id", SPIFFS, "/identity/_main.id") >= 96) from = "sd mirror";
-    if (!from && restoreFromKeep("id", "/identity/_main.id") && fileSize(SPIFFS, "/identity/_main.id") >= 96) from = "safety copy";
 #if defined(SEED_PRV64_HEX)
     if (!from && identityFromHex(SEED_PRV64_HEX, SEED_PUB_HEX)) from = "built-in key";
 #endif
@@ -1253,7 +1282,9 @@ void sdBackupTick() {
   s_autoBackup = true; s_autoStopped = false;
   const char* r = sdBackupNow(false);
   s_autoBackup = false;
-  if (s_autoStopped) { logs.add(LOG_INFO, "auto backup: stopped for a key press, tries again later"); return; }
+  const bool stopped = s_autoStopped;
+  s_autoStopped = false;                       // or the next backup by hand says "stopped" too
+  if (stopped) { logs.add(LOG_INFO, "auto backup: stopped for a key press, tries again later"); return; }
   logs.add(LOG_INFO, "auto backup: %s", r);
 }
 

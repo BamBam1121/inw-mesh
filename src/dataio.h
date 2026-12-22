@@ -25,6 +25,7 @@ const char* sdFormatAny();
 // Removes every backup a start restores from (/inw, /meshcomod, the JSON export);
 // maps and other files stay. For a secondhand device that keeps bringing back the
 // last owner's contacts, channels and messages.
+bool sdMirrorGood();
 const char* sdEraseBackups();
 #define SD_ERASE_FAILED "couldn't erase all of it - format the card"
 uint8_t cardFromBefore();         // not 0: this device was reset without clearing the card (dataio.cpp, "card")

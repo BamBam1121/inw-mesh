@@ -308,7 +308,7 @@ std::vector<Rec> parseNdef(const uint8_t* m, uint32_t len) {
     else { if (i + 4 > len) break; plen = ((uint32_t)m[i] << 24) | (m[i + 1] << 16) | (m[i + 2] << 8) | m[i + 3]; i += 4; }
     uint8_t idlen = 0;
     if (h & 0x08) idlen = m[i++];
-    if (i + tlen + idlen + plen > len) break;
+    if (i > len || (uint32_t)tlen + idlen > len - i || plen > len - i - tlen - idlen) break;   // the sum can wrap
     String type = String((const char*)m + i).substring(0, tlen);
     const uint8_t* p = m + i + tlen + idlen;
     Rec r;
@@ -457,6 +457,7 @@ public:
       strlcpy(_lastUid, s_tag.uid, sizeof(_lastUid));
       _lastAt = millis();
       _recs = s_tag.hasNdef ? parseNdef(s_tag.msg, s_tag.msgLen) : std::vector<Rec>();
+      if (_sel >= (int)_recs.size()) _sel = 0;
       dirty = true;
     }
     if (millis() - _anim > 250) { _anim = millis(); _phase++; if (!s_tag.at) dirty = true; }

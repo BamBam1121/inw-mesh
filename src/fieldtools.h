@@ -5,6 +5,7 @@
 #include <Arduino.h>
 
 namespace field {
+void pinSosChannel();       // start-up: the SOS channel from before it was kept by its key
   void tick();                 // call from loop()
   bool wantsGps();             // any of them running: keep the GPS on regardless of settings
 

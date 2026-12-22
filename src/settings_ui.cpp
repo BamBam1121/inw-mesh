@@ -1003,11 +1003,15 @@ static void backupsMenu() {
   });
   m->action("restore contacts from sd mirror", [] {
     confirm("Restore from SD?", "replaces contacts + channels with /inw on the card, then reboots", [] {
-      if (!sdMount() || !SD.exists("/inw/contacts3")) { nav.toast("no /inw backup on sd"); return; }
+      if (!sdMirrorGood()) { nav.toast("no good backup on the sd card"); return; }   // looked at before anything here goes
       inwStoreFlush(10000);   // a queued save landing after the removes would undo them
       markForgotten(false);
       SPIFFS.remove("/contacts3.bak"); SPIFFS.remove("/contacts3");
-      if (SD.exists("/inw/channels2")) { SPIFFS.remove("/channels2.bak"); SPIFFS.remove("/channels2"); }
+      if (SD.exists("/inw/channels2")) {
+        SPIFFS.remove("/channels2.bak"); SPIFFS.remove("/channels2");
+        Preferences p;                                 // or its copy of today's channels goes first
+        if (p.begin("inw-keep", false)) { p.remove("ch"); p.end(); }
+      }
       nav.busy("restoring, rebooting");
       delay(800);
       app::rebootDiscard();   // importBeforeNode() pulls the mirror back in on boot

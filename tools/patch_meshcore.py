@@ -48,6 +48,7 @@ HELPER = r'''
 #include <freertos/task.h>
 #include <SPIFFS.h>
 void inwStoreSaved(const char* path, size_t bytes);
+void inwStoreFailed(const char* path);
 
 struct InwJob { FILESYSTEM* fs; char path[24]; uint8_t* buf; size_t len; };
 // One queued save per FILE, so this is how many different files can wait at once. It was 4,
@@ -165,8 +166,14 @@ static void inwStoreTask(void*) {
     if (app) {
       inwWaitForLull(millis() + 60000);   // messages matter: at most a minute's wait
       File f = SPIFFS.open(appPath, FILE_APPEND);
-      if (f) { f.write(app, appLen); f.close(); }
-      else Serial.printf("[save] append to %s failed, %u bytes lost\n", appPath, (unsigned)appLen);
+      size_t put = f ? f.write(app, appLen) : 0;
+      if (f) f.close();
+      if (!put && !f) {                   // wouldn't open: once more, a little later
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        f = SPIFFS.open(appPath, FILE_APPEND);
+        if (f) { put = f.write(app, appLen); f.close(); }
+      }
+      if (put != appLen) Serial.printf("[save] append to %s failed, %u bytes lost\n", appPath, (unsigned)appLen);
       free(app);
       inw_busy = false;
       continue;
@@ -359,7 +366,7 @@ void inwStoreTick() {
   xSemaphoreTake(inw_mx, portMAX_DELAY);
   n = inw_done_n; memcpy(done, inw_done, sizeof(InwDone) * n); inw_done_n = 0;
   xSemaphoreGive(inw_mx);
-  for (uint8_t i = 0; i < n; i++) if (done[i].ok) inwStoreSaved(done[i].path, done[i].bytes);
+  for (uint8_t i = 0; i < n; i++) if (done[i].ok) inwStoreSaved(done[i].path, done[i].bytes); else inwStoreFailed(done[i].path);
 }
 
 // Reads a store file into PSRAM in one go and serves the loader's many small
