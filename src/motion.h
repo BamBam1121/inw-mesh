@@ -1,6 +1,6 @@
 // The pager's motion sensor, a Bosch BHI260AP: an accelerometer and gyroscope with
 // no magnetometer, so no compass. It runs nothing until its firmware has been loaded
-// over I2C (about a second), so it is only started while something uses it:
+// over I2C (a couple of seconds, in turns with the loop), so it is only started while something uses it:
 //   raise to wake        lifting the pager into view lights the screen (the lock face)
 //   stay on while held   the screen doesn't time out while it's held up to be read
 //   quiet when face down lying screen-down and still, messages make no sound
@@ -12,14 +12,14 @@
 #include <Arduino.h>
 
 namespace motion {
-  void begin();                // setup(): loads the sensor's firmware if anything is on
+  void begin();                // setup(): if anything is on, tick() loads the sensor's firmware
   void tick(bool screenOff);   // loop(): stream while awake; pause while screen-off saving
   bool irqWatch();             // always false: no motion wake source
   const char* sleepState();
   uint32_t eventCount();
   void refreshForAlert(bool screenOff = true);       // fresh orientation before quiet-face-down decision
   bool needsFastPolling();     // sampling, stop failure or man-down
-  bool running();              // samples are coming in
+  bool running();              // samples are coming in, or will be once it is loaded
   const char* state();         // "on", "off" or "not responding", for the menus and the log
   // Battery saver pauses raise to wake, quiet when face down and the lean, and stops
   // the sensor - unless the man-down alarm is on, which keeps it for itself.

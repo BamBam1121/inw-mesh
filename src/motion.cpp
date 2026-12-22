@@ -196,22 +196,47 @@ void onAccel(uint8_t, const uint8_t* data, uint32_t, uint64_t*, void*) {
   sample({v.x * s, v.y * s, v.z * s});
 }
 
-bool load() {
-  const uint32_t t0 = millis();
-  uint8_t addr = 0;
-  for (uint8_t a : {(uint8_t)ADDR_BHI260AP_IMU, (uint8_t)(ADDR_BHI260AP_IMU + 1)}) {
-    Wire.beginTransmission(a);
-    if (Wire.endTransmission() == 0) { addr = a; break; }
-  }
-  if (!addr) { failed = true; logs.add(LOG_WARN, "motion sensor not found"); return false; }
-  // The upload is ~114 kB. LilyGo runs the bus at 1 MHz for it, then puts it back.
-  const uint32_t clk = Wire.getClock();
+// ---- loading the sensor's firmware ------------------------------------------------------------
+// ~114 kB over I2C: 1.9 s, and every start stood still for it before the home screen. Now it
+// goes in turns with the loop, a few ms a pass, once the screens are up. The library does it
+// in one call, so that call runs in a task of its own; loop and task never run at the same
+// time (each waits for the other), because Wire keeps what it read in one buffer that is
+// emptied after its lock is given back: the keyboard's read would land in the sensor's.
+SemaphoreHandle_t loadGo = nullptr, loadGone = nullptr;
+bool loading = false, loadedOk = false;
+volatile bool loadOver = false;
+bool triedTurns = false;                // turns failed once: the next load is in one go
+uint32_t loadT0 = 0, turnEnd = 0, busClk = 400000;
+uint8_t loadAddr = 0;
+bhy2_delay_us_fptr_t ownDelay = nullptr;
+constexpr uint32_t TURN_MS = 8;
+
+void loadPause() {                      // in the task: the loop's turn, with the bus as it knows it
+  Wire.setClock(busClk);
+  xSemaphoreGive(loadGone);
+  xSemaphoreTake(loadGo, portMAX_DELAY);
   Wire.setClock(1000000UL);
-  imu.setPins(-1);
-  imu.setFirmware(bosch_firmware_image, bosch_firmware_size, bosch_firmware_type);
-  imu.setBootFromFlash(false);
-  const bool ok = imu.begin(Wire, addr);
-  Wire.setClock(clk);
+}
+void loadDelay(uint32_t us, void*) {    // the library's waits (the sensor starting up) are the loop's time too
+  const uint32_t t0 = micros();
+  while (micros() - t0 < us) loadPause();
+}
+void loadProgress(uint32_t, uint32_t, void*) {
+  if (!loading) return;
+  if (!ownDelay) { ownDelay = imu.getDev()->hif.delay_us; imu.getDev()->hif.delay_us = loadDelay; }
+  if ((int32_t)(millis() - turnEnd) >= 0) loadPause();
+}
+void loadTask(void*) {
+  xSemaphoreTake(loadGo, portMAX_DELAY);
+  Wire.setClock(1000000UL);
+  loadedOk = imu.begin(Wire, loadAddr);
+  Wire.setClock(busClk);
+  loadOver = true;
+  xSemaphoreGive(loadGone);
+  vTaskDelete(nullptr);
+}
+
+bool loadDone(bool ok) {
   if (!ok) {
     failed = true;
     logs.add(LOG_ERROR, "motion sensor: firmware didn't load (%s)", imu.getError());
@@ -219,8 +244,53 @@ bool load() {
   }
   imu.setRemapAxes(SensorRemap::BOTTOM_LAYER_TOP_LEFT_CORNER);   // how LilyGo mounts it
   loaded = true;
-  logs.add(LOG_INFO, "motion sensor up in %lums", (unsigned long)(millis() - t0));
+  logs.add(LOG_INFO, "motion sensor up in %lums", (unsigned long)(millis() - loadT0));
   return true;
+}
+
+// false: failed, or on its way (loading).
+bool load() {
+  loadT0 = millis();
+  uint8_t addr = 0;
+  for (uint8_t a : {(uint8_t)ADDR_BHI260AP_IMU, (uint8_t)(ADDR_BHI260AP_IMU + 1)}) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) { addr = a; break; }
+  }
+  if (!addr) { failed = true; logs.add(LOG_WARN, "motion sensor not found"); return false; }
+  imu.setPins(-1);
+  imu.setFirmware(bosch_firmware_image, bosch_firmware_size, bosch_firmware_type);
+  imu.setBootFromFlash(false);
+  busClk = Wire.getClock();
+  loadAddr = addr;
+  if (!loadGo) loadGo = xSemaphoreCreateBinary();
+  if (!loadGone) loadGone = xSemaphoreCreateBinary();
+  if (!triedTurns && loadGo && loadGone) {
+    ownDelay = nullptr;
+    loadOver = false;
+    imu.setUpdateProcessCallback(loadProgress);
+    if (xTaskCreatePinnedToCore(loadTask, "motion", 6144, nullptr, 1, nullptr, 1) == pdPASS) { loading = true; return false; }
+  }
+  // LilyGo runs the bus at 1 MHz for the upload, then puts it back.
+  Wire.setClock(1000000UL);
+  const bool ok = imu.begin(Wire, addr);
+  Wire.setClock(busClk);
+  return loadDone(ok);
+}
+
+void apply();
+void loadTurn() {                       // from the loop: the task's next few ms
+  turnEnd = millis() + TURN_MS;
+  xSemaphoreGive(loadGo);
+  xSemaphoreTake(loadGone, portMAX_DELAY);
+  if (!loadOver) return;
+  loading = false;
+  if (ownDelay && imu.getDev()) imu.getDev()->hif.delay_us = ownDelay;
+  ownDelay = nullptr;
+  if (!loadedOk) {                      // once more, in one go, before calling the sensor broken
+    triedTurns = true;
+    logs.add(LOG_WARN, "motion sensor: loading again (%s)", imu.getError());
+  } else loadDone(true);
+  apply();                              // as the settings are by now
 }
 
 void stream(bool on) {
@@ -277,6 +347,7 @@ bool pauseSampling() {
 }
 
 void apply() {
+  if (loading) return;                  // loadTurn() comes back here when it's done
   screenPaused = false;
   pauseFailed = false;
   pauseStatus = "normal polling";
@@ -317,6 +388,7 @@ void tick(bool screenOff) {
     apply();
     logs.add(LOG_INFO, "motion: battery saver %s, sensor %s", saverOn ? "on" : "off", streaming ? "running" : "stopped");
   }
+  if (loading) { loadTurn(); return; }
   darkSaving = power::lightSleep() && power::cpuSaving() && screenOff;
   static bool savingWas = false;
   if (darkSaving != savingWas) { pauseFailed = false; savingWas = darkSaving; }
@@ -352,7 +424,7 @@ const char* sleepState() { return pauseStatus; }
 uint32_t eventCount() { return 0; }
 
 void refreshForAlert(bool screenOff) {
-  if (!quietOn || saverOn || manMin) return;
+  if (!quietOn || saverOn || manMin || !loaded) return;
   const bool savingOff = screenOff && power::lightSleep() && power::cpuSaving();
   if (!screenPaused && !savingOff) return;
   // A message can arrive just after the middle button darkens the screen,
@@ -394,12 +466,13 @@ void refreshForAlert(bool screenOff) {
   raised = shaken = false; // an alert read must never become raise-to-wake
 }
 
-bool needsFastPolling() { return streaming || (pauseFailed && loaded); }
+bool needsFastPolling() { return streaming || loading || (pauseFailed && loaded); }
 
-bool running() { return !failed && (screenPaused || (streaming && millis() - lastSample < 3000)); }
+bool running() { return !failed && (loading || screenPaused || (streaming && millis() - lastSample < 3000)); }
 
 const char* state() {
   if (failed) return "not responding";
+  if (loading) return "starting";
   if (screenPaused) return pauseStatus;
   if (running()) return saverOn ? "on for man-down (saver)" : "on";
   if (saverOn && (raiseOn || holdOn || quietOn)) return "paused: battery saver";
