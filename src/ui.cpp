@@ -570,6 +570,7 @@ void Nav::sendCanvas(int dx) {
   View* v = top();
   if (!_band) _band = (uint16_t*)heap_caps_malloc((size_t)L::W * flow::BAND * 2 * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
   _sentFlows = _band && v && v->flows() && flow::wanted();
+  forget();
   if (!_sentFlows) { _canvas.pushSprite(_d, dx, 0); return; }
   flow::frame();
   _d->startWrite();
@@ -587,6 +588,7 @@ void Nav::flowTick() {
   if (!v->flows() || !flow::wanted()) { invalidate(); return; }      // switched off: the plain picture again
   if (millis() - _flowAt < flow::sweepMs()) return;
   _flowAt = millis();
+  if (!_whole) forget();
   flow::frame();
   _d->startWrite();
   for (int y = L::STATUS_H; y < L::H; y += flow::BAND) sendBand(y, min(flow::BAND, L::H - y), 0);
@@ -599,12 +601,16 @@ void Nav::flowTick() {
 int Nav::slideCanvas(int (&y)[4]) {
   View* v = top();
   const int n = v ? v->slideRows(y) : 0;
-  return n ? drawSlide(n, y) : 0;
+  return n ? drawSlide(n, y, true) : 0;
 }
-int Nav::drawSlide(int n, int (&y)[4]) {
+int Nav::drawSlide(int n, int (&y)[4], bool lies) {
   View* v = top();
   const View::Shift s = v->shifted();
   const int moved = s.y1 - s.y0 - abs(s.dy);
+  if (_whole && !lies) {
+    for (int i = 0; i < n; i++) learn(0, y[i * 2], L::W, y[i * 2 + 1]);
+    if (s.dy) learn(0, s.y0, L::W, s.y1);
+  }
   if (s.dy && moved > 0) {
     uint16_t* px = (uint16_t*)_canvas.getBuffer() + s.y0 * L::W;
     memmove(px + max(s.dy, 0) * L::W, px + max(-s.dy, 0) * L::W, (size_t)moved * L::W * 2);
@@ -623,25 +629,75 @@ int Nav::drawSlide(int n, int (&y)[4]) {
 }
 // Rows of the canvas to the panel, as the last whole picture went.
 void Nav::sendRows(int y0, int y1) {
-  if (_sentFlows && y0 < L::STATUS_H) {          // the bar stays plain
+  if (y0 < L::STATUS_H) {                        // the bar stays plain, and has icons drawn straight on the panel
     const int to = min(y1, (int)L::STATUS_H);
     _d->pushImage(0, y0, L::W, to - y0, (lgfx::swap565_t*)_canvas.getBuffer() + y0 * L::W);
     y0 = to;
   }
   if (y0 >= y1) return;
-  if (!_sentFlows) _d->pushImage(0, y0, L::W, y1 - y0, (lgfx::swap565_t*)_canvas.getBuffer() + y0 * L::W);
-  else for (int r = y0; r < y1; r += flow::BAND) sendBand(r, min(flow::BAND, y1 - r), 0);
+  if (_band) sendRect(0, y0, L::W, y1);
+  else _d->pushImage(0, y0, L::W, y1 - y0, (lgfx::swap565_t*)_canvas.getBuffer() + y0 * L::W);
 }
-// A narrow place of it. Gathered in the fast memory first: from the slow one each of its rows
-// went out by itself.
+// A narrow place of it.
 void Nav::sendPart(const View::Part& p) {
-  if (!_band || _sentFlows) { sendRows(p.y0, p.y1); return; }
-  const int w = p.x1 - p.x0, fit = L::W * flow::BAND / w;
-  for (int y = p.y0; y < p.y1; y += fit) {
-    const int rows = min(fit, p.y1 - y);
-    uint16_t* b = _band + (_bandI ^= 1) * L::W * flow::BAND;
-    for (int r = 0; r < rows; r++) memcpy(b + r * w, (const uint16_t*)_canvas.getBuffer() + (y + r) * L::W + p.x0, w * 2);
-    _d->pushImageDMA(p.x0, y, w, rows, (lgfx::swap565_t*)b);     // waits for the one before
+  if (!_band || _sentFlows || p.y0 < L::STATUS_H) { sendRows(p.y0, p.y1); return; }
+  sendRect(p.x0, p.y0, p.x1, p.y1);
+}
+// The pieces `from` to `to` of a row that are not as the panel has them, a bit each. They are
+// about to be, and that is noted.
+static uint32_t sumOf(const uint32_t* w) {
+  uint32_t h = 0;
+  for (int i = 0; i < 16; i++) h = ((h << 5 | h >> 27) ^ w[i]) * 0x9E3779B1u;      // PIECE pixels
+  return h;
+}
+uint32_t Nav::changed(int y, int from, int to) {
+  const uint32_t* px = (const uint32_t*)((const uint16_t*)_canvas.getBuffer() + y * L::W) + from * (PIECE / 2);
+  uint32_t m = 0;
+  uint32_t* s = _sum + y * PIECES + from;
+  for (int i = from; i < to; i++, px += PIECE / 2, s++) {
+    const uint32_t h = sumOf(px);
+    if (*s != h || !(_known[y] >> i & 1)) { m |= 1u << i; *s = h; }
+  }
+  _known[y] |= m;
+  return m;
+}
+void Nav::learn(int x0, int y0, int x1, int y1) {
+  if (!_sum) _sum = (uint32_t*)heap_caps_malloc(sizeof(uint32_t) * PIECES * L::H, MALLOC_CAP_SPIRAM);
+  if (!_sum) return;
+  const int from = x0 / PIECE, to = (x1 + PIECE - 1) / PIECE;
+  const uint32_t all = ((1u << to) - 1) & ~((1u << from) - 1);
+  for (int y = max(y0, (int)L::STATUS_H); y < y1; y++) if ((_known[y] & all) != all) changed(y, from, to);
+}
+// A place of the canvas to the panel: what the panel has already is left out, and what is left
+// goes in pieces as wide as it takes, gathered in the fast memory.
+void Nav::sendRect(int x0, int y0, int x1, int y1) {
+  static_assert(PIECE % flow::CELL == 0, "a piece begins where a cell of the colours does");
+  const int from = x0 / PIECE, to = (x1 + PIECE - 1) / PIECE;
+  const uint32_t all = ((1u << to) - 1) & ~((1u << from) - 1);
+  constexpr int ROOM = PIECES * flow::BAND, WASTE = 12;      // pieces: what a band holds; not worth another trip
+  auto look = [&](int y) { return _sum ? changed(y, from, to) : all; };
+  auto first = [](uint32_t m) { return __builtin_ctz(m); };
+  auto past = [](uint32_t m) { return 32 - __builtin_clz(m); };
+  uint32_t m = 0;                                // the row at y, when it has been looked at already
+  for (int y = y0; y < y1;) {
+    if (!m && !(m = look(y))) { y++; continue; }
+    int a = first(m), b = past(m), rows = 1;
+    m = 0;
+    while (y + rows < y1) {
+      const uint32_t n = look(y + rows);
+      if (!n) break;
+      const int na = min(a, first(n)), nb = max(b, past(n));
+      if ((nb - na) * (rows + 1) > ROOM || (nb - na) * (rows + 1) - (b - a) * rows - (past(n) - first(n)) > WASTE) { m = n; break; }
+      a = na; b = nb; rows++;
+    }
+    const int l = a * PIECE, w = (b - a) * PIECE;        // whole ones: another place that changed may have its other half
+    uint16_t* out = _band + (_bandI ^= 1) * L::W * flow::BAND;
+    const uint16_t* px = (const uint16_t*)_canvas.getBuffer();
+    if (_sentFlows) flow::band(px, L::W, L::H, y, rows, out, l, l + w);
+    else for (int r = 0; r < rows; r++) memcpy(out + r * w, px + (y + r) * L::W + l, w * 2);
+    _d->pushImageDMA(l, y, w, rows, (lgfx::swap565_t*)out);     // waits for the one before
+    y += rows;
+    if (!m && y < y1) y++;                       // that one is as it was
   }
 }
 // A picture made in bands on its way out (View::streams). False: not that kind, now.
@@ -657,6 +713,7 @@ bool Nav::stream() {
   _ovlMoved = 0; _statusDirty = false;
   if (!(s & View::FRESH) && !head && !ovl) return true;
   _whole = _kept[0] = _kept[1] = false;
+  forget();
   constexpr int TOP = View::STREAM_Y;
   auto laid = [&](int y0, int y1) {              // is a notice in those rows?
     return (_bannerUntil && y0 < OVL_Y1[0] && y1 > OVL_Y0[0]) || (_toastUntil && y0 < OVL_Y1[1] && y1 > OVL_Y0[1]);
@@ -723,7 +780,8 @@ bool Nav::slideTick(bool bar) {
   if (!n && !m && !ovl && !bar) return false;
   const bool lies = _kept[0] || _kept[1] || ovl;
   if (lies) liftOverlays();
-  if (n) n = drawSlide(n, y);
+  if (n) n = drawSlide(n, y, lies);
+  if (!lies) for (int i = 0; i < m; i++) learn(p[i].x0, p[i].y0, p[i].x1, p[i].y1);
   for (int i = 0; i < m; i++) {
     _canvas.setClipRect(p[i].x0, p[i].y0, p[i].x1 - p[i].x0, p[i].y1 - p[i].y0);
     _canvas.fillRect(p[i].x0, p[i].y0, p[i].x1 - p[i].x0, p[i].y1 - p[i].y0, _t->bg);
@@ -968,6 +1026,7 @@ void Nav::draw() {
       if (v->flows()) { flow::bake((uint16_t*)_canvas.getBuffer(), L::W, L::H); baked = true; }
     }
     _sentFlows = false;                               // until the next picture: this one has them baked in
+    forget();
     if (old && app::animationsOk()) fx::transition((fx::Trans)k, *old, _canvas);
     else _canvas.pushSprite(_d, 0, 0);
     if (_toastUntil) { _toastAt = millis() | 1; _toastFrom = 0; }
@@ -985,6 +1044,7 @@ void Nav::draw() {
   }
   if (v->customRender()) {
     _sentFlows = _whole = _laid = false;
+    forget();
     _ovlMoved = 0;
     v->render(_statusDirty);
     v->dirty = false;

@@ -42,8 +42,10 @@ uint32_t sweepMs();                        // how often the whole screen should 
 // themselves in between are made with the colours the others already have.
 void frame();
 // Rows y0.. of a finished picture (RGB565 as the sprite keeps it, high byte first), copied
-// to out with the flow behind them.
-void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out);
+// to out with the flow behind them. x0, x1 (x0 a multiple of CELL): only that much of each row,
+// and out holds no more than that.
+constexpr int CELL = 16;                   // worked out every 16 pixels, blended between
+void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out, int x0 = 0, int x1 = 0x7FFF);
 void bake(uint16_t* px, int w, int h);     // a whole picture in place, for a screen change
 
 }

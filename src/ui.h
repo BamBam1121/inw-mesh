@@ -81,7 +81,7 @@ public:
   // ...or places that are narrow as well (a game: one boulder in its shaft), none over another.
   // draw() is asked for each, clipped to it. Only for a view without the flowing colours.
   struct Part { int16_t x0, y0, x1, y1; };
-  static constexpr int PARTS = 4;
+  static constexpr int PARTS = 12;
   virtual int parts(Part (&p)[PARTS]) { return 0; }
   // ...or a picture that is another one all over each time (a walk through the woods). It is
   // made and sent below the header in bands, in the fast memory: each is on its way to the
@@ -127,7 +127,7 @@ public:
   // transition to reveal (or collapse) the real picture.
   void compose(bool overlays = true);
 
-  Canvas& canvas() { _whole = false; return _canvas; }    // whoever asks may draw on it: no longer the last picture
+  Canvas& canvas() { _whole = false; forget(); return _canvas; }    // whoever asks may draw on it, and send it: no longer the last picture
   Canvas& asShown();                             // the same, once, with the colours behind it (flow.h) as the panel has them
   Canvas& ruler() { return _canvas; }            // to measure text with, and nothing else
   int slideCanvas(int (&y)[4]);                  // the top view's slideRows(), drawn into the canvas
@@ -161,8 +161,18 @@ private:
   bool slideTick(bool bar);
   void drawBar();
   bool _barPops = false;                         // its count of new messages is on its way
-  int drawSlide(int n, int (&y)[4]);
+  int drawSlide(int n, int (&y)[4], bool lies);    // lies: a notice was just taken off the canvas
   void sendRows(int y0, int y1);
+  void sendRect(int x0, int y0, int x1, int y1);
+  // What the panel shows below the bar: for every row, in pieces of 32 pixels, a sum of the
+  // canvas as it was when they were sent. A piece with the same sum again is not sent again: a
+  // page that moved along leaves the empty half beside a message as it is.
+  static constexpr int PIECE = 32, PIECES = L::W / PIECE;
+  uint32_t* _sum = nullptr;                      // PSRAM
+  uint16_t _known[L::H] = {0};                   // a bit for each piece whose sum is right
+  void forget() { memset(_known, 0, sizeof(_known)); }      // the panel is drawn on some other way
+  void learn(int x0, int y0, int x1, int y1);    // the canvas is what the panel shows there, and about to change
+  uint32_t changed(int y, int from, int to);
   void sendPart(const View::Part& p);
   bool stream();
   Canvas _bandCv[2];                             // the two bands to draw in, for stream()

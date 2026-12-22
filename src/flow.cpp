@@ -9,7 +9,6 @@
 namespace flow {
 namespace {
 
-constexpr int CELL = 16;                    // worked out every 8 pixels, blended between
 constexpr int MAX_COLS = 480 / CELL + 3;
 constexpr int BLOBS = 4, RIPPLES = 4;
 // Once round, and how often the panel gets it, by the speed picked in Settings > Display.
@@ -88,11 +87,11 @@ struct Cell { int32_t r, g, b; };
 struct Blob { float x, y, k; };
 constexpr float TOP = 65535 - 2048;
 
-void cells(Cell* out, int cols, int y, int w, int h, const Blob* bl, float tau, const float* bendY) {
+void cells(Cell* out, int first, int cols, int y, int w, int h, const Blob* bl, float tau, const float* bendY) {
   const uint32_t now = s_frameAt;
   const float inv = 1.0f / w, Y = y * inv + s_shown;
   const float bendX = 0.10f * sinf(5.2f * Y + tau) + 0.05f * sinf(9.0f * Y - 2 * tau + 1);
-  for (int c = 0; c < cols; c++) {
+  for (int c = first; c < cols; c++) {
     const float px = (float)(c * CELL), X = px * inv;
     const float u = X + bendX, v = Y + bendY[c];
     Rgb o = s_bg;
@@ -203,7 +202,8 @@ bool lively() {
 void frame() { advance(); }
 uint32_t sweepMs() { return lively() ? 50 : SWEEP_MS[speed()]; }
 
-void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out) {
+void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out, int x0, int x1) {
+  x1 = min(x1, w);
   const float tau = s_tau;
   const float sn = sinf(tau), cs = cosf(tau), hh = (float)h / w;    // heights are in screen widths, so blobs are round
   // The drift goes round too: the blobs repeat down an endless page.
@@ -216,8 +216,8 @@ void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out) {
   };
   static Cell line[2][MAX_COLS];
   static float bendY[MAX_COLS];
-  const int cols = min(w / CELL + 2, MAX_COLS);
-  for (int c = 0; c < cols; c++) {
+  const int first = x0 / CELL, cols = min((x1 + CELL - 1) / CELL + 1, MAX_COLS);
+  for (int c = first; c < cols; c++) {
     const float X = (float)(c * CELL) / w;
     bendY[c] = 0.09f * sinf(4.6f * X - tau) + 0.05f * cosf(8.0f * X + tau + 2);
   }
@@ -229,20 +229,21 @@ void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out) {
     const int y = y0 + j, c0 = y / CELL, f = y % CELL;
     if (c0 != cy) {
       if (cy >= 0) { Cell* t = a; a = b; b = t; }
-      else cells(a, cols, c0 * CELL, w, h, bl, tau, bendY);
-      cells(b, cols, (c0 + 1) * CELL, w, h, bl, tau, bendY);
+      else cells(a, first, cols, c0 * CELL, w, h, bl, tau, bendY);
+      cells(b, first, cols, (c0 + 1) * CELL, w, h, bl, tau, bendY);
       cy = c0;
     }
     const uint16_t* s = src + (size_t)y * w;
-    uint16_t* d = out + (size_t)j * w;
+    uint16_t* d = out + (size_t)j * (x1 - x0) - x0;
     const uint16_t* by = BAYER[y & 3];
-    int32_t r1 = a[0].r + (b[0].r - a[0].r) * f / CELL, g1 = a[0].g + (b[0].g - a[0].g) * f / CELL, u1 = a[0].b + (b[0].b - a[0].b) * f / CELL;
-    for (int c = 0, x = 0; x < w; c++) {
+    const Cell &a0 = a[first], &b0 = b[first];
+    int32_t r1 = a0.r + (b0.r - a0.r) * f / CELL, g1 = a0.g + (b0.g - a0.g) * f / CELL, u1 = a0.b + (b0.b - a0.b) * f / CELL;
+    for (int c = first, x = x0; x < x1; c++) {
       int32_t r = r1, g = g1, u = u1;
       const Cell &p = a[c + 1], &q = b[c + 1];
       r1 = p.r + (q.r - p.r) * f / CELL; g1 = p.g + (q.g - p.g) * f / CELL; u1 = p.b + (q.b - p.b) * f / CELL;
       const int32_t dr = (r1 - r) / CELL, dg = (g1 - g) / CELL, du = (u1 - u) / CELL;
-      for (const int end = min(w, x + CELL); x < end; x++, r += dr, g += dg, u += du) {
+      for (const int end = min(x1, x + CELL); x < end; x++, r += dr, g += dg, u += du) {
         const uint16_t v = s[x];
         if (v == key) d[x] = pack(r, g, u, by[x & 3]);
         else if (v == focusKey) d[x] = pack(fr + (r - fr) * 5 / 16, fg + (g - fg) * 5 / 16, fb + (u - fb) * 5 / 16, by[x & 3]);

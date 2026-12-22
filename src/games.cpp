@@ -34,15 +34,25 @@ protected:
     for (auto& o : _o) o.w = 0;
     _next = W * 0.9f;
   }
-  // Him above the trees, where there is only sky. (Below that all of it goes by on every picture.)
-  static constexpr int SKY = GROUND - 78;
-  void him() { mark(MX - 46, GROUND - (int)_y - TALL - 34, MX + 46, SKY); }
+  // What goes by, each thing by itself: a band across the whole screen was half a picture, and
+  // most of it sky. Called before and after they move.
+  struct Tree { int x, h; };
+  Tree tree(int i) const {                          // far trees, a quarter of his speed
+    const int span = W + 60;
+    return {W - (((int)(_dist / 4) + i * span / 5) % span), 46 + (i * 37) % 30};
+  }
+  void him() { mark(MX - 46, GROUND - (int)_y - TALL - 34, MX + 46, GROUND + 8); }
+  void trees() { for (int i = 0; i < 5; i++) { const Tree a = tree(i); mark(a.x - a.h / 4, GROUND - a.h, a.x + a.h / 4 + 1, GROUND + 1); } }
+  void things() { for (const auto& o : _o) if (o.w) mark((int)o.x - 3, GROUND - o.h, (int)o.x + o.w + 4, GROUND + 1); }
   void step(uint32_t ms) override {
     const float s = ms / 1000.0f;
-    him();
+    const int far = (int)(_dist / 4);
+    him(); things();
     const float speed = min(150.0f + _dist / 45.0f, 300.0f);   // px a second, quicker as he goes
     const float dx = speed * s;
-    _dist += dx; _phase += dx / 16.0f;
+    if ((int)((_dist + dx) / 4) != far) { trees(); _dist += dx; trees(); }
+    else _dist += dx;
+    _phase += dx / 16.0f;
     _score = (uint32_t)(_dist / 10);
     if (_y > 0 || _v > 0) { _y += _v * s; _v -= 900 * s; if (_y <= 0) { _y = 0; _v = 0; } }
     for (auto& o : _o) {
@@ -56,15 +66,14 @@ protected:
       for (auto& o : _o) if (!o.w) { o.rock = rnd(3) == 0; o.w = o.rock ? 16 : 22 + rnd(3) * 8; o.h = o.rock ? 24 : 15; o.x = W; break; }
       _next = speed * (0.95f + rnd(90) / 100.0f);              // always room to land and jump again
     }
-    mark(0, SKY, W, GROUND + 9);
-    him();
+    mark(0, GROUND + 8, W, GROUND + 9);               // the dashes
+    him(); things();
   }
   void paint(Canvas& g) override {
     const Theme& t = nav.theme();
-    for (int i = 0; i < 5; i++) {                   // far trees, a quarter of his speed
-      const int span = W + 60, x = W - (((int)(_dist / 4) + i * span / 5) % span);
-      const int h = 46 + (i * 37) % 30;
-      g.fillTriangle(x, GROUND - h, x - h / 4, GROUND, x + h / 4, GROUND, t.panel);
+    for (int i = 0; i < 5; i++) {
+      const Tree a = tree(i);
+      if (sees(g, a.x - a.h / 4, GROUND - a.h, a.x + a.h / 4 + 1, GROUND + 1)) g.fillTriangle(a.x, GROUND - a.h, a.x - a.h / 4, GROUND, a.x + a.h / 4, GROUND, t.panel);
     }
     g.drawFastHLine(0, GROUND, W, t.greenDim);
     for (int x = -((int)_dist % 40); x < W; x += 40) g.drawFastHLine(x, GROUND + 8, 14, t.line);
@@ -74,6 +83,7 @@ protected:
       if (o.rock) g.fillTriangle(x + o.w / 2, GROUND - o.h, x - 3, GROUND, x + o.w + 3, GROUND, t.dim);
       else { g.fillRoundRect(x, GROUND - o.h, o.w, o.h, 6, t.amber); g.drawCircle(x + o.w - 7, GROUND - o.h / 2, 4, t.bg); }
     }
+    if (!sees(g, MX - 46, GROUND - (int)_y - TALL - 34, MX + 46, GROUND + 9)) return;
     SquatchPose pose;
     if (_y > 0) pose.armsUp = 1;
     drawSasquatch(g, t, MX, GROUND - (int)_y, TALL, _y > 0 ? 0.8f : _phase, t.amber, pose);
