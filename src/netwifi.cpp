@@ -449,11 +449,14 @@ void requestTile(uint8_t z, int32_t x, int32_t y) {
   if (!ui_settings.tileFetch || !connected()) return;
   // Asked in the last 30 s. Not for ever: one that failed was never asked for again.
   for (const Req& q : s_recent) if (q.at && q.z == z && q.x == x && q.y == y && millis() - q.at < 30000) return;
-  if (!s_reqQ) {
-    s_reqQ = xQueueCreate(24, sizeof(Req));
-    s_doneQ = xQueueCreate(6, sizeof(TileDone));
-    xTaskCreatePinnedToCore(fetchTask, "tiles", 8192, nullptr, 1, nullptr, 0);
-  }
+  // Each made when it isn't there yet. Short of memory (Wi-Fi and Bluetooth both on) one of
+  // them could fail, and then no tile came until a restart, or a queue that isn't was used.
+  static bool fetching = false;
+  if (!s_reqQ) s_reqQ = xQueueCreate(24, sizeof(Req));
+  if (!s_doneQ) s_doneQ = xQueueCreate(6, sizeof(TileDone));
+  if (!s_reqQ || !s_doneQ) return;
+  if (!fetching) fetching = xTaskCreatePinnedToCore(fetchTask, "tiles", 8192, nullptr, 1, nullptr, 0) == pdPASS;
+  if (!fetching) return;
   Req r{ z, x, y, millis() | 1 };
   if (xQueueSend(s_reqQ, &r, 0) == pdTRUE) {
     s_recent[s_recentHead] = r;

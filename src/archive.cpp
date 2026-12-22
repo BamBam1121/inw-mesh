@@ -10,6 +10,7 @@ static constexpr int QMAX = 48;              // ~10 kB of PSRAM
 static constexpr int FLUSH_AT = 40;          // this full: write now, screen on or not
 static HistMsg* s_q = nullptr;
 static int s_n = 0;
+static uint32_t s_restAt = 0;                // the card took a write badly (full?): not again for 5 minutes
 static const char* DIR = "/inw/msgs";
 
 static void pathFor(const ConvKey& k, char* out, size_t cap) {
@@ -46,15 +47,24 @@ static void writeAll() {
     pathFor(k, path, sizeof(path));
     File f = SD.open(path, FILE_APPEND);
     if (!f) { sdWriteFailed("messages"); break; }   // the card went: rest it, try again later
-    // Every queued message of this chat in one open, in order.
+    // Every queued message of this chat in one open, in order. They leave the queue only once
+    // the file has grown by all of it: a full card takes the lines without a word (the error
+    // comes at close, which reports nothing), and they were gone from history and card both.
+    const size_t had = f.size();
+    size_t put = 0;
     for (int i = done; i < s_n; i++) {
       if (!(s_q[i].conv == k)) continue;
       flat(s_q[i].sender, sender, sizeof(sender));
       flat(s_q[i].text, text, sizeof(text));
-      f.printf("%lu\t%c\t%s\t%s\n", (unsigned long)s_q[i].ts, (s_q[i].flags & HF_OUT) ? 'o' : 'i', sender, text);
-      s_q[i].conv.type = 0;                  // written
+      put += f.printf("%lu\t%c\t%s\t%s\n", (unsigned long)s_q[i].ts, (s_q[i].flags & HF_OUT) ? 'o' : 'i', sender, text);
     }
     f.close();
+    File chk = SD.open(path, FILE_READ);
+    const bool there = chk, whole = there && chk.size() == had + put;
+    if (chk) chk.close();
+    if (!there) { sdWriteFailed("messages"); break; }
+    if (!whole) { s_restAt = millis() | 1; break; }
+    for (int i = done; i < s_n; i++) if (s_q[i].conv == k) s_q[i].conv.type = 0;
     // Close up what has been written.
     int w = 0;
     for (int i = 0; i < s_n; i++) if (s_q[i].conv.type) s_q[w++] = s_q[i];
@@ -65,6 +75,8 @@ static void writeAll() {
 
 void tick(bool screenDark) {
   if (!s_n) return;
+  if (s_restAt && millis() - s_restAt < 300000) return;
+  s_restAt = 0;
   // No card: a look for one is a whole card start-up, and this asked every 10 s in the dark.
   static uint32_t noCardAt = 0;
   if (!sdMounted()) {
