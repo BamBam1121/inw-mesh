@@ -2469,6 +2469,14 @@ void loop() {
   };
   int8_t detents = rotary.takeDetents();          // not const: a space-held turn moves the cursor instead
   const bool press = rotary.takePress();
+  // A press on a view with something behind a long one waits for the release to be told apart.
+  static uint32_t s_pressAt = 0;
+  static View* s_pressOn = nullptr;
+  if (s_pressAt) {
+    if (nav.top() != s_pressOn || dimmer.asleep()) s_pressAt = 0;
+    else if (!rotary.pressed()) { s_pressAt = 0; nav.press(); }
+    else if ((int32_t)(millis() - s_pressAt) >= 450) { s_pressAt = 0; haptic.tick(); nav.top()->hold(); }
+  }
   bool backspace = false, anyKey = false;
   char chars[24];                 // as many as the keyboard queue holds
   uint8_t nchars = 0;
@@ -2564,7 +2572,10 @@ void loop() {
       }
       flow::touched();
       if (detents) { flow::scrolled(-detents * 14); nav.rotate(detents); }
-      if (press) nav.press();
+      if (press) {
+        if (nav.top() && nav.top()->holds()) { s_pressAt = millis() | 1; s_pressOn = nav.top(); }
+        else nav.press();
+      }
       for (uint8_t i = 0; i < nchars; i++) {
         if (chars[i] == '\b') { s_holdErase.pressed(nav.top()); nav.backspace(); continue; }
         View* v = nav.top();

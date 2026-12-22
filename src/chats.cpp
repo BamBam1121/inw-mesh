@@ -9,6 +9,7 @@ void openChannelRegionScope(const uint8_t* secret16);   // settings_ui.cpp
 #include "notify.h"
 #include "fx.h"
 #include "flow.h"
+#include <Preferences.h>
 
 ConvKey g_openConv;                 // the thread on screen, for notification muting
 
@@ -68,6 +69,39 @@ class ThreadView;
 static void openQuickReplies(ThreadView* t);
 static void openEmojiPicker(ThreadView* t);
 static void openMessageActions(ThreadView* t, uint32_t id);
+
+// Chats kept at the top of the list, whatever comes in. A key of their own in NVS.
+static constexpr int MAX_PINS = 12;
+static ConvKey s_pins[MAX_PINS];
+static int s_pinN = -1;                    // -1: not read yet
+static void loadPins() {
+  if (s_pinN >= 0) return;
+  s_pinN = 0;
+  Preferences p;
+  if (!p.begin("inw-pins", true)) return;
+  s_pinN = p.getBytes("top", s_pins, sizeof(s_pins)) / sizeof(ConvKey);
+  p.end();
+}
+static bool pinned(const ConvKey& k) {
+  loadPins();
+  for (int i = 0; i < s_pinN; i++) if (s_pins[i] == k) return true;
+  return false;
+}
+static void setPinned(const ConvKey& k, bool on) {
+  if (pinned(k) == on) return;
+  if (on) {
+    if (s_pinN >= MAX_PINS) { nav.toast("12 at the top is the most"); return; }
+    s_pins[s_pinN++] = k;
+  } else {
+    int n = 0;
+    for (int i = 0; i < s_pinN; i++) if (!(s_pins[i] == k)) s_pins[n++] = s_pins[i];
+    s_pinN = n;
+  }
+  Preferences p;
+  if (!p.begin("inw-pins", false)) return;
+  if (s_pinN) p.putBytes("top", s_pins, s_pinN * sizeof(ConvKey)); else p.remove("top");
+  p.end();
+}
 
 // ---- thread ---------------------------------------------------------------------------------
 class ThreadView : public View {
@@ -847,13 +881,46 @@ void EmojiPickerView::draw(Canvas& g) {
 }
 
 // ---- chat list ----------------------------------------------------------------------------------
+// What can be done with a chat from the list.
+static void openChatMenu(const ConvKey& k) {
+  char nm[40];
+  convName(k, nm, sizeof(nm));
+  auto* m = new MenuView(nm);
+  m->toggle("muted", [k] { return notifyMode(k) == NM_MUTED; },
+            [k] { setNotifyMode(k, notifyMode(k) == NM_MUTED ? NM_DEFAULT : NM_MUTED); });
+  m->value("notifications", [k]() -> String { return notifyModeName(notifyMode(k)); },
+           [k] { setNotifyMode(k, (notifyMode(k) + 1) % NM_COUNT); });
+  m->toggle("keep at the top", [k] { return pinned(k); }, [k] { setPinned(k, !pinned(k)); });
+  if (history.unread(k)) m->action("mark as read", [k] { nav.pop(); history.markRead(k); nav.toast("marked as read"); });
+  ContactInfo* c = k.type == CONV_CONTACT && g_node ? g_node->contactByPrefix(k.id, 6) : nullptr;
+  if (c) {
+    uint8_t pub[32];
+    memcpy(pub, c->id.pub_key, 32);
+    m->toggle("favourite", [pub] { ContactInfo* x = g_node->contact(pub); return x && (x->flags & 1); },
+              [pub] { g_node->toggleFavourite(pub); });
+    m->submenu("contact details", [pub] { app::openContactDetail(pub); });
+  }
+  if (history.last(k)) m->action("clear messages", [k] {
+    nav.pop();
+    confirm("Clear this chat?", "removes its messages from this device", [k] { history.clearConv(k); nav.toast("cleared"); });
+  });
+  if (k.type == CONV_CHANNEL && g_node && g_node->findChannelBySecret(k.id) >= 0) m->action("leave channel", [k] {
+    nav.pop();
+    confirm("Leave channel?", "you can re-join it with the same name or key", [k] {
+      const int i = g_node ? g_node->findChannelBySecret(k.id) : -1;
+      if (i >= 0) { setPinned(k, false); g_node->removeChannel(i); nav.toast("left"); }
+    });
+  });
+  nav.push(m);
+}
+
 struct ChatEntry {
   ConvKey key;
   char name[32];
   uint8_t kind;
   uint32_t lastTs, lastId;
   uint16_t unread;
-  bool mention;
+  bool mention, pinned;
   char preview[72];
 };
 
@@ -883,6 +950,9 @@ public:
     _filter.remove(_filter.length() - 1); _focus = 0; rebuild(); dirty = true;
     return true;
   }
+  // Wheel held on a chat: its options.
+  bool holds() override { return _focus < _count; }
+  void hold() override { if (_focus < _count) openChatMenu(_e[_focus].key); }
   void press() override {
     if (_focus == _count) { newChatMenu(); return; }
     if (_focus < _count) {
@@ -895,7 +965,7 @@ public:
     const Theme& t = nav.theme();
     char right[32];
     if (_filter.length()) snprintf(right, sizeof(right), "/%s", _filter.c_str());
-    else snprintf(right, sizeof(right), "%d chats", _count);
+    else snprintf(right, sizeof(right), "%d chats  hold: options", _count);
     drawHeader(g, "Messages", right);
     const int rowH = 44, visible = 4;
     const int n = _count + 1;
@@ -918,6 +988,7 @@ public:
       richFit(g, nm, L::W - 130);
       g.setTextColor(e.unread ? t.green : t.white, bg);
       drawRich(g, nm, 52, y + 4);
+      if (e.pinned) { g.fillCircle(8, y + 9, 3, t.amber); g.drawFastVLine(8, y + 12, 5, t.amber); }   // a pin
       if (e.lastTs && app::timeValid()) {
         const char* tt = timeAgo(e.lastTs);
         g.setTextColor(e.unread ? t.green : t.dim, bg);
@@ -996,11 +1067,13 @@ private:
       convName(keys[i], nm, sizeof(nm), &kind);
       add(keys[i], -1, nm, kind);
     }
-    // Most recent activity first; channels with no traffic keep their slot order.
+    // Most recent activity first; channels with no traffic keep their slot order. The
+    // ones kept at the top come before all of them, in the same order among themselves.
+    for (int i = 0; i < _count; i++) _e[i].pinned = pinned(_e[i].key);
     for (int i = 1; i < _count; i++) {
       ChatEntry tmp = _e[i];
       int j = i - 1;
-      while (j >= 0 && _e[j].lastId < tmp.lastId) { _e[j + 1] = _e[j]; j--; }
+      while (j >= 0 && (_e[j].pinned != tmp.pinned ? tmp.pinned : _e[j].lastId < tmp.lastId)) { _e[j + 1] = _e[j]; j--; }
       _e[j + 1] = tmp;
     }
     if (holding) for (int i = 0; i < _count; i++) if (_e[i].key == held) { _focus = i; break; }

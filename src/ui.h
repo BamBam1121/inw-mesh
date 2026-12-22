@@ -41,6 +41,9 @@ public:
   virtual bool moveCursor(int steps, bool firstOfHold) { return false; }
   virtual void tick() {}                 // every loop, set dirty when needed
   virtual void resume() { dirty = true; } // revealed again after a child popped
+  // The wheel held down does something here (its own menu): a press then acts on release.
+  virtual bool holds() { return false; }
+  virtual void hold() {}
   // Views that draw straight to the panel (the carousel) override this.
   virtual bool customRender() { return false; }
   virtual void render(bool full) {}
