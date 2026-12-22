@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class FakeEnv:
+    def subst(self, s):
+        return s.replace("$PROJECT_DIR", str(ROOT))
+
     def AddBuildMiddleware(self, *a, **k):
         pass
 

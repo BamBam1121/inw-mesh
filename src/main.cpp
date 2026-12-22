@@ -260,6 +260,8 @@ void inwStoreTick();
 bool inwStoreBeginSleep();
 void inwStoreEndSleep();
 void inwSetUserBusy(bool busy);
+void inwSetScreenOn(bool on);
+void inwSetMoving(bool on);
 
 static uint32_t s_hizUntil = 0;   // "batt hiz" test running until then
 
@@ -303,14 +305,14 @@ void app::reboot() {
     if (g_node->hasPendingWork()) g_node->saveContactsNow();   // contact saves are batched; don't drop one
     g_node->savePrefsNow();
   }
-  inwStoreFlush(10000);
+  inwStoreFlush(45000);          // 300 kB of contacts on a store full of deleted pages; mostly it is a second or two
   ui_settings.save(); delay(200); ESP.restart();
 }
 // For after contacts were deleted on purpose: saving the ones still in memory
 // would write straight back what was just forgotten.
 void app::rebootDiscard() {
   field::saveLog();
-  inwStoreFlush(10000);
+  inwStoreFlush(45000);          // 300 kB of contacts on a store full of deleted pages; mostly it is a second or two
   ui_settings.save(); delay(200); ESP.restart();
 }
 
@@ -492,6 +494,9 @@ static void blPinGuard() {
 static uint32_t panelStaysMs() { return power::eco() || power::saver() ? 5000 : 60000; }
 static void panelWake() {
   if (!s_panelOff) return;
+  // From here on, not from the end of this pass of the loop: a save must not begin now.
+  inwSetUserBusy(true);
+  inwSetScreenOn(true);
   const uint32_t since = millis() - s_panelAt;
   if (since < 120) delay(120 - since);
   display.init();
@@ -902,7 +907,7 @@ void app::rebootToFlashMode() {
     if (g_node->hasPendingWork()) g_node->saveContactsNow();
     g_node->savePrefsNow();
   }
-  inwStoreFlush(10000);
+  inwStoreFlush(45000);
   ui_settings.save();
   Serial.println("[INW] restarting into usb flash mode");
   Serial.flush();
@@ -2757,7 +2762,8 @@ void loop() {
   const bool quiet = dimmer.asleep() || dimmer.idleFor() > 600;
   if (s_prefsDirtyAt && millis() - s_prefsDirtyAt > (quiet ? 3000u : 7000u)) { s_prefsDirtyAt = 0; if (g_node) g_node->savePrefsNow(); }
   // No contacts flush here on purpose. MeshCore already writes them lazily, five
-  // seconds after anything changes them (LAZY_CONTACTS_WRITE_DELAY in MyMesh),
+  // seconds after anything changes them (LAZY_CONTACTS_WRITE_DELAY in MyMesh; minutes, as
+  // tools/patch_meshcore.py has it),
   // so a timer of ours only added a second full-file write on top of that - and
   // hasPendingWork() is also true for queued outbound packets, so it fired far
   // more often than intended. Each write is the whole table, about a second at
@@ -2784,6 +2790,11 @@ void loop() {
   // screen was still running when it was tapped back on a second later, and the
   // wake stalled 1.3 s. A timeout-sleep has already been idle far longer than that.
   inwSetUserBusy(!dimmer.asleep() || dimmer.idleFor() < 15000);
+  // What can't wait for that is written with the screen lit after a minute (messages) or three:
+  // the store then rests as it goes, and a big file stands still while a game or a movement has
+  // the screen, 20 s at most (store_writer.h).
+  inwSetScreenOn(!dimmer.asleep());
+  inwSetMoving(!dimmer.asleep() && ((nav.top() && nav.top()->isGame()) || (nav.drewAt && millis() - nav.drewAt < 1500)));
   archive::tick(dimmer.asleep());      // messages leaving history go to the SD card in the dark
   history.tidyTick(dimmer.asleep());
   lap(7);

@@ -63,6 +63,7 @@ public:
   ~GameView() override { finish(); }                 // each game has keep() in its own, while it is still whole
   bool wantsAllKeys() override { return true; }
   bool flows() override { return false; }            // the game has the screen, and the time
+  bool isGame() override { return true; }
   // A whole picture takes 80 ms: only the places where something changed are drawn and sent.
   // They are marked when it changes, and for as long as it is on its way.
   int parts(Part (&p)[PARTS]) override {

@@ -778,6 +778,7 @@ bool Nav::slideTick(bool bar) {
   const int m = n ? 0 : v->parts(p);
   if (v->dirty) { invalidate(); return false; }  // it wants a whole one after all
   if (!n && !m && !ovl && !bar) return false;
+  if (n || m || ovl) drewAt = millis() | 1;
   const bool lies = _kept[0] || _kept[1] || ovl;
   if (lies) liftOverlays();
   if (n) n = drawSlide(n, y, lies);
@@ -1013,6 +1014,7 @@ void Nav::draw() {
   View* v = top();
   if (!v || !_d) return;
   if (_trans) {                            // a screen change: animate to it
+    drewAt = millis() | 1;
     const uint8_t k = _trans;
     _trans = 0;
     Canvas* old = fx::scratch();
@@ -1042,6 +1044,7 @@ void Nav::draw() {
     if (!slideTick(bar)) flowTick();
     if (!v->dirty) return;                 // (a notice over a picture that isn't there any more: a new one, now)
   }
+  drewAt = millis() | 1;
   if (v->customRender()) {
     _sentFlows = _whole = _laid = false;
     forget();

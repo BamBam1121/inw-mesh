@@ -831,6 +831,9 @@ static bool restoreFromKeep(const char* key, const char* path) {
   return ok;
 }
 
+// The name of a file of the store for the C library.
+void inwStoreFull(char* out, size_t cap, const char* path) { snprintf(out, cap, "/spiffs%s", path); }
+
 uint8_t* storeSlurp(const char* path, size_t& len) {
   len = 0;
 #if ARDUINO_ARCH_ESP32 && !defined(INW_SIM)
@@ -852,7 +855,7 @@ uint8_t* storeSlurp(const char* path, size_t& len) {
   }
   if (storeMissing(path)) return nullptr;
   char full[80];
-  snprintf(full, sizeof(full), "%s%s", "/spiffs", path);
+  inwStoreFull(full, sizeof(full), path);
   const int fd = ::open(full, O_RDONLY);
   if (fd < 0) return nullptr;
   struct stat st;

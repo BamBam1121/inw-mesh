@@ -28,6 +28,62 @@ int inwTidyBlock(void) {
   return fs && SPIFFS_gc_quick(fs, 0) == 0;
 }
 
+// ---- the store rests as it goes (flash_pace.h) -----------------------------------------------
+// The SPIFFS library reaches flash, and takes its lock, through these four functions.
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <esp_timer.h>
+#include "flash_pace.h"
+
+int inwStoreGentle(void);                  // store_writer.h: the screen is lit, and this isn't the loop itself
+static volatile int s_waiting = 0;         // who wants the store while someone has it: no resting then
+static FlashPace s_pace;                   // only used with the store's lock held
+static uint32_t s_ops, s_erases, s_busyUs, s_longestUs;
+
+void __real_spiffs_api_lock(void* fs);
+void __wrap_spiffs_api_lock(void* fs) {
+  __atomic_add_fetch(&s_waiting, 1, __ATOMIC_SEQ_CST);
+  __real_spiffs_api_lock(fs);
+  __atomic_sub_fetch(&s_waiting, 1, __ATOMIC_SEQ_CST);
+}
+static void rest(int64_t from) {
+  const int64_t now = esp_timer_get_time();
+  const uint32_t took = (uint32_t)(now - from);
+  s_ops++;
+  s_busyUs += took;
+  if (took > s_longestUs) s_longestUs = took;
+  const uint32_t ms = flashPace(&s_pace, (uint32_t)now, took, s_waiting > 0 || !inwStoreGentle());
+  if (ms) vTaskDelay(pdMS_TO_TICKS(ms));
+}
+int32_t __real_spiffs_api_read(void* fs, uint32_t at, uint32_t n, uint8_t* to);
+int32_t __wrap_spiffs_api_read(void* fs, uint32_t at, uint32_t n, uint8_t* to) {
+  const int64_t t = esp_timer_get_time();
+  const int32_t r = __real_spiffs_api_read(fs, at, n, to);
+  rest(t);
+  return r;
+}
+int32_t __real_spiffs_api_write(void* fs, uint32_t at, uint32_t n, uint8_t* from);
+int32_t __wrap_spiffs_api_write(void* fs, uint32_t at, uint32_t n, uint8_t* from) {
+  const int64_t t = esp_timer_get_time();
+  const int32_t r = __real_spiffs_api_write(fs, at, n, from);
+  rest(t);
+  return r;
+}
+int32_t __real_spiffs_api_erase(void* fs, uint32_t at, uint32_t n);
+int32_t __wrap_spiffs_api_erase(void* fs, uint32_t at, uint32_t n) {
+  const int64_t t = esp_timer_get_time();
+  const int32_t r = __real_spiffs_api_erase(fs, at, n);
+  s_erases++;
+  rest(t);
+  return r;
+}
+// Since the last time this was asked: how often flash was used, how long in all and at most in
+// one piece, and how many blocks were erased.
+void inwFlashStats(uint32_t* ops, uint32_t* busyMs, uint32_t* longestUs, uint32_t* erases) {
+  *ops = s_ops; *busyMs = s_busyUs / 1000; *longestUs = s_longestUs; *erases = s_erases;
+  s_ops = s_erases = s_busyUs = s_longestUs = 0;
+}
+
 // ---- the store's own listing, for the start (dataio.cpp, storeScan) --------------------------
 // Looking a file up by name reads the first page of every file there is: 0.15 s with a file
 // per contact, and Arduino does it twice for each open. One pass over the store gives every

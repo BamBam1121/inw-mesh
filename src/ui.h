@@ -91,6 +91,7 @@ public:
   enum : uint8_t { STREAMS = 1, FRESH = 2, HEAD = 4 };
   static constexpr int STREAM_Y = L::BODY_Y;
   virtual uint8_t streams() { return 0; }
+  virtual bool isGame() { return false; }        // big saves wait until it is closed (store_writer.h)
   virtual void beforeBands() {}                          // what all its rows have in common
   virtual void band(Canvas& g, int y, int rows) {}       // row 0 of g is row y of the screen
   virtual bool wantsAllKeys() { return false; }  // don't treat letters as shortcuts
@@ -131,6 +132,7 @@ public:
   Canvas& asShown();                             // the same, once, with the colours behind it (flow.h) as the panel has them
   Canvas& ruler() { return _canvas; }            // to measure text with, and nothing else
   int slideCanvas(int (&y)[4]);                  // the top view's slideRows(), drawn into the canvas
+  uint32_t drewAt = 0;                           // the last new picture (the colours drifting by themselves are none): saves wait for a still page
   uint32_t slideN = 0, slideUs = 0;              // pictures of only the moving rows, and the time they took
   uint32_t flowRounds = 0;                       // times the colours have gone on by themselves
   LGFX* display() { return _d; }
