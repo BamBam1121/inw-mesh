@@ -207,6 +207,14 @@ public:
   void press() override {
     if (_cmd.length()) { run(); return; }
     auto* m = new MenuView("Commands");
+    if (g_node && g_node->isSelf(_pub)) {
+      for (const char* c : {"help", "ver", "clock", "advert", "advert.zerohop", "get name", "get radio", "get tx",
+                            "get agc.reset.interval", "get public.key", "stats-core", "stats-radio", "stats-packets"})
+        m->action(c, [c] { nav.pop(); if (g_node) g_node->sendCli(g_node->self_id.pub_key, c); });
+      m->action("clear this log", [] { nav.pop(); if (g_node) g_node->cliClear(); });
+      nav.push(m);
+      return;
+    }
     static const char* CMDS[] = { "ver", "clock", "clock sync", "neighbors", "get radio", "get tx",
                                   "get repeat", "get af", "get name", "get lat", "get lon",
                                   "get advert.interval", "get flood.max", "stats-core", "stats-radio",
@@ -230,7 +238,9 @@ public:
     char title[48];
     snprintf(title, sizeof(title), "Console  %s", c ? c->name : "?");
     const uint8_t ls = g_node ? g_node->loginState(_pub) : 0;
-    drawHeader(g, title, ls == 2 ? (g_node->loginIsAdmin() ? "admin" : "guest") : ls == 1 ? "logging in" : "not logged in");
+    const bool self = g_node && g_node->isSelf(_pub);
+    if (self) strlcpy(title, "Console", sizeof(title));
+    drawHeader(g, title, self ? "this device" : ls == 2 ? (g_node->loginIsAdmin() ? "admin" : "guest") : ls == 1 ? "logging in" : "not logged in");
     const int lines = 8, top = L::BODY_Y + 2;
     const int n = g_node ? g_node->cliCount : 0;
     const int first = max(0, n - lines - _scroll);

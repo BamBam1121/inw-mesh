@@ -91,7 +91,13 @@ public:
   // hops, as repeaters only answer it direct. The answer lands in regionsReply
   // (regionsGen goes up) and comes as NodeEvent::Regions.
   bool requestRegions(const uint8_t* pub);
-  bool sendCli(const uint8_t* pub, const char* cmd);
+  bool sendCli(const uint8_t* pub, const char* cmd);   // pub our own: answered here (selfCli)
+  bool isSelf(const uint8_t* pub) const { return !memcmp(self_id.pub_key, pub, PUB_KEY_SIZE); }
+  // Listen afresh every so many seconds, for a receiver that has gone deaf next to a strong
+  // signal. MeshCore's agc.reset.interval: 0 is off, else steps of 4 s.
+  uint16_t agcResetSecs() const;
+  void setAgcResetSecs(uint16_t s);
+  int getAGCResetInterval() const override { return (int)agcResetSecs() * 1000; }
   bool trace(const uint8_t* pub);
   bool discover();
   bool signalCheck();   // the same zero-hop question, for the signal bars: leaves the Discover list alone
@@ -149,6 +155,7 @@ public:
   uint8_t  cliCount = 0;
   uint32_t cliGen = 0;
   void cliAppend(const char* prefix, const char* text);
+  void selfCli(const char* cmd);
   void cliClear() { cliCount = 0; cliGen++; }
 
   float lastRssi() { return radio_driver.getLastRSSI(); }

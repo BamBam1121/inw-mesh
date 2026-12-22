@@ -241,6 +241,7 @@ void logsPage() {
 }
 
 void openGames();   // games.cpp
+void openTerminalFor(const uint8_t* pub);   // contacts.cpp
 void app::openTools() {
   auto* m = new MenuView("Tools");
   m->header("mesh");
@@ -249,6 +250,7 @@ void app::openTools() {
   m->action("discover repeaters nearby", [] { nav.push(new DiscoverView()); });
   m->action("recently heard", [] { recentPage(); });
   m->action("trace / ping / console", [] { app::openContacts(); nav.toast("pick a contact"); });
+  m->action("console: this device", [] { if (g_node) openTerminalFor(g_node->self_id.pub_key); });
   m->action("field: range test, sos, trail", [] { field::openMenu(); });
   m->header("radio");
   m->action("signal + radio stats", [] { signalPage(); });

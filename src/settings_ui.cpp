@@ -264,6 +264,8 @@ static void radioMenu() {
              [](int d) { P().tx_power_dbm = constrain(P().tx_power_dbm + d, -9, 22); radioChanged(); });
     v.toggle("rx boosted gain", [] { return P().rx_boosted_gain != 0; },
              [] { P().rx_boosted_gain = !P().rx_boosted_gain; radioChanged(); });
+    v.adjust("agc reset every", []() -> String { const uint16_t s = g_node->agcResetSecs(); return s ? String(s) + " s" : String("off"); },
+             [](int d) { g_node->setAgcResetSecs((uint16_t)constrain((int)g_node->agcResetSecs() + d * 4, 0, 1020)); });
     v.header("mesh");
     v.submenu("default region scope", [] { scopeMenu(nullptr); }, []() -> String {
       const char* d = regions::defaultName();
