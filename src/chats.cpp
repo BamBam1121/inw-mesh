@@ -937,8 +937,11 @@ public:
   void rotate(int d) override {
     const int n = _count + 1;
     _focus = ((_focus + d) % n + n) % n;
-    dirty = true;
+    follow();
+    if (!_hl.go(_focus, _scroll)) dirty = true;
   }
+  int slideRows(int (&y)[4]) override { return _hl.rows(y, _focus, _scroll); }
+  void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; _hi = y1; draw(g); _lo = 0; _hi = L::H; }
   void key(char c) override {
     if (c == '\n') { press(); return; }
     if ((uint8_t)c < 0x20 || _filter.length() >= 16) return;
@@ -966,18 +969,21 @@ public:
     char right[32];
     if (_filter.length()) snprintf(right, sizeof(right), "/%s", _filter.c_str());
     else snprintf(right, sizeof(right), "%d chats  hold: options", _count);
-    drawHeader(g, "Messages", right);
-    const int rowH = 44, visible = 4;
+    g.setFont(&fonts::Font2);
+    if (_lo < L::BODY_Y) drawHeader(g, "Messages", right);
+    const int rowH = ROW, visible = SHOWN;
     const int n = _count + 1;
-    if (_focus < _scroll) _scroll = _focus;
-    if (_focus >= _scroll + visible) _scroll = _focus - visible + 1;
+    follow();
+    if (_lo <= 0) _hl.whole(_focus, _scroll);
+    // The highlight lies under the rows: their words are written straight over it.
+    g.fillRect(0, _hl.y(), L::W, rowH, t.focus);
+    g.fillRect(0, _hl.y(), 3, rowH, t.green);
     for (int i = _scroll; i < n && i < _scroll + visible; i++) {
       const int y = L::BODY_Y + (i - _scroll) * rowH;
       const bool on = i == _focus;
-      const uint16_t bg = on ? t.focus : t.bg;
-      if (on) { g.fillRect(0, y, L::W, rowH, bg); g.fillRect(0, y, 3, rowH, t.green); }
+      if (y >= _hi || y + rowH <= _lo) continue;
       if (i == _count) {
-        g.setTextColor(on ? t.green : t.dim, bg);
+        g.setTextColor(on ? t.green : t.dim);
         g.drawString("+  new message / join channel", 16, y + 13);
         continue;
       }
@@ -986,18 +992,18 @@ public:
       char nm[44];
       sanitize(e.name, nm, sizeof(nm) - 4);
       richFit(g, nm, L::W - 130);
-      g.setTextColor(e.unread ? t.green : t.white, bg);
+      g.setTextColor(e.unread ? t.green : t.white);
       drawRich(g, nm, 52, y + 4);
       if (e.pinned) { g.fillCircle(8, y + 9, 3, t.amber); g.drawFastVLine(8, y + 12, 5, t.amber); }   // a pin
       if (e.lastTs && app::timeValid()) {
         const char* tt = timeAgo(e.lastTs);
-        g.setTextColor(e.unread ? t.green : t.dim, bg);
+        g.setTextColor(e.unread ? t.green : t.dim);
         g.drawString(tt, L::W - 12 - g.textWidth(tt), y + 4);
       }
       char pv[100];
       sanitize(e.preview, pv, sizeof(pv) - 4);
       richFit(g, pv, L::W - 110);
-      g.setTextColor(t.dim, bg);
+      g.setTextColor(t.dim);
       drawRich(g, pv, 52, y + 23);
       const uint8_t nm_ = notifyMode(e.key);
       if (e.unread) {
@@ -1008,10 +1014,10 @@ public:
         drawPill(g, L::W - 12 - bw, y + 23, bw, 17, nm_ == NM_MUTED ? t.line : e.mention ? t.amber : t.green,
                  nm_ == NM_MUTED ? t.dim : t.bg, b);
       } else if (nm_ == NM_MUTED || nm_ == NM_SILENT) {
-        g.setTextColor(t.dim, bg);
+        g.setTextColor(t.dim);
         g.drawString(nm_ == NM_MUTED ? "muted" : "silent", L::W - 12 - g.textWidth(nm_ == NM_MUTED ? "muted" : "silent"), y + 23);
       } else if (e.mention) {
-        g.setTextColor(t.amber, bg);
+        g.setTextColor(t.amber);
         g.drawString("@", L::W - 24, y + 23);
       }
       g.drawFastHLine(52, y + rowH - 1, L::W - 60, t.line);
@@ -1020,6 +1026,11 @@ public:
   }
 
 private:
+  static constexpr int ROW = 44, SHOWN = 4;
+  void follow() {
+    if (_focus < _scroll) _scroll = _focus;
+    if (_focus >= _scroll + SHOWN) _scroll = _focus - SHOWN + 1;
+  }
   void add(const ConvKey& k, int chanIdx, const char* name, uint8_t kind) {
     if (_count >= MAX) return;
     if (_filter.length() && !strcasestr(name, _filter.c_str())) return;
@@ -1086,6 +1097,8 @@ private:
   ChatEntry _e[MAX];
   int _count = 0, _focus = 0, _scroll = 0;
   uint32_t _hgen = 0, _cgen = 0, _built = 0;
+  int _lo = 0, _hi = L::H;                       // the rows of the screen being drawn
+  motion::RowMark _hl{L::BODY_Y, ROW, L::BODY_Y + ROW * SHOWN};
   String _filter;
 };
 

@@ -67,6 +67,47 @@ private:
   bool _follow = false;
 };
 
+// The highlight of a list of rows of one height, for View::slideRows: it slides to its row,
+// and only the rows it touches are drawn and sent. `sel`: the row it is on, `first`: the one
+// at the top of the page.
+class RowMark {
+public:
+  RowMark(int top, int rowH, int bottom) : _top(top), _rowH(rowH), _bottom(bottom) {}
+  // The wheel moved it. False: that takes a whole picture (another page, or none drawn yet).
+  bool go(int sel, int first) {
+    if (sel < 0 || _last < 0 || first != _first) return false;
+    if (sel != _last) _slide = true;
+    return true;
+  }
+  // From a draw of the whole picture: on another page it is there at once.
+  void whole(int sel, int first) {
+    const int to = _top + (sel - first) * _rowH;
+    if (sel < 0 || first != _first || _last < 0) _mark.set(to);
+    _y = (int)lroundf(_mark.to(to));
+    _slide = _mark.moving();
+    _last = sel; _first = first;
+  }
+  int rows(int (&y)[4], int sel, int first) {
+    if (!_slide) return 0;
+    const int was = _y;
+    _y = (int)lroundf(_mark.to(_top + (sel - first) * _rowH));
+    _slide = _mark.moving();
+    if (was == _y && sel == _last) return 0;
+    int lo = min(was, _y), hi = max(was, _y);
+    if (sel != _last)                                    // their words change colour
+      for (int r : {sel, _last}) { lo = min(lo, _top + (r - first) * _rowH); hi = max(hi, _top + (r - first) * _rowH); }
+    _last = sel;
+    y[0] = max(lo, _top); y[1] = min(hi + _rowH, _bottom);
+    return 1;
+  }
+  int y() const { return _y; }
+private:
+  Glide _mark;
+  const int _top, _rowH, _bottom;
+  int _y = 0, _last = -1, _first = -1;
+  bool _slide = false;
+};
+
 // The pop of a badge whose count went up: 0 at rest, up to 1 mid-pop. `id` names the
 // badge (any number that stays the same for it). The first look only notes the count.
 float pop(uint32_t id, uint32_t count);

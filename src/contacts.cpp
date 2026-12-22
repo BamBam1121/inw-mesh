@@ -46,8 +46,11 @@ public:
   void rotate(int d) override {
     const int n = _n + 2;                  // two control rows first
     _focus = constrain(_focus + d, 0, n - 1);   // stop at the ends; a wheel flick used to wrap past them
-    dirty = true;
+    follow();
+    if (!_hl.go(_focus - 2, _scroll)) dirty = true;
   }
+  int slideRows(int (&y)[4]) override { return _hl.rows(y, _focus - 2, _scroll); }
+  void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; _hi = y1; draw(g); _lo = 0; _hi = L::H; }
   void key(char c) override {
     if (c == '\n') { press(); return; }
     if ((uint8_t)c < 0x20 || _filter.length() >= 16) return;
@@ -71,6 +74,8 @@ public:
     char right[48];
     if (_filter.length()) snprintf(right, sizeof(right), "/%s  %d", _filter.c_str(), _n);
     else snprintf(right, sizeof(right), "%d of %d  type to search", _n, g_node ? g_node->getNumContacts() : 0);
+    g.setFont(&fonts::Font2);
+    if (_lo < TOP) {
     drawHeader(g, "Contacts", right);
     static const char* FN[] = {"All", "Chats", "Repeaters", "Rooms", "Favourites", "Nearby"};
     static const char* SN[] = {"Recent", "Name", "Distance"};
@@ -81,34 +86,33 @@ public:
     const int aw = g.textWidth(a) + 20, bw = g.textWidth(b) + 20;
     drawPill(g, 8, cy, aw, 20, _focus == 0 ? t.green : t.line, _focus == 0 ? t.bg : t.txt, a);
     drawPill(g, 16 + aw, cy, bw, 20, _focus == 1 ? t.green : t.line, _focus == 1 ? t.bg : t.txt, b);
+    }
 
-    const int top = L::BODY_Y + 28, rowH = 30;
-    const int visible = (L::H - top) / rowH;
+    const int top = TOP, rowH = ROW, visible = SHOWN;
     const int sel = _focus - 2;
-    if (sel >= 0) {
-      if (sel < _scroll) _scroll = sel;
-      if (sel >= _scroll + visible) _scroll = sel - visible + 1;
-    } else _scroll = 0;
+    follow();
+    if (_lo <= 0) _hl.whole(sel < _n ? sel : -1, _scroll);
     if (!_n) {
       g.setTextColor(t.dim, t.bg);
       g.drawString(g_node && g_node->getNumContacts() ? "no matches" : "no contacts yet - they appear as adverts arrive", 14, top + 8);
     }
+    // The highlight lies under the rows: their words are written straight over it.
+    if (sel >= 0 && sel < _n) { g.fillRect(0, _hl.y(), L::W, rowH, t.focus); g.fillRect(0, _hl.y(), 3, rowH, t.green); }
     for (int i = _scroll; i < _n && i < _scroll + visible; i++) {
       const CRow& r = _rows[i];
       const int y = top + (i - _scroll) * rowH;
       const bool on = i == sel;
-      const uint16_t bg = on ? t.focus : t.bg;
-      if (on) { g.fillRect(0, y, L::W, rowH, bg); g.fillRect(0, y, 3, rowH, t.green); }
+      if (y >= _hi || y + rowH <= _lo) continue;
       drawAvatar(g, 22, y + rowH / 2, 12, r.name, r.type);
       char nm[40];
       sanitize(r.name, nm, sizeof(nm) - 4);
       richFit(g, nm, 190);
-      g.setTextColor(on ? t.green : t.white, bg);
+      g.setTextColor(on ? t.green : t.white);
       drawRich(g, nm, 42, y + 7);
       int rx = L::W - 12;
-      if (r.flags & 1) { g.setTextColor(t.amber, bg); rx -= 10; g.drawString("*", rx, y + 7); rx -= 6; }
+      if (r.flags & 1) { g.setTextColor(t.amber); rx -= 10; g.drawString("*", rx, y + 7); rx -= 6; }
       const char* ago = timeAgo(r.lastmod);
-      g.setTextColor(t.dim, bg);
+      g.setTextColor(t.dim);
       rx -= max(44, (int)g.textWidth(ago) + 6);          // "long ago" is wider than a time
       g.drawString(ago, L::W - 12 - (r.flags & 1 ? 16 : 0) - g.textWidth(ago), y + 7);
       String p = pathText(r.pathLen);
@@ -124,6 +128,13 @@ public:
   }
 
 private:
+  static constexpr int TOP = L::BODY_Y + 28, ROW = 30, SHOWN = (L::H - TOP) / ROW;
+  void follow() {
+    const int sel = _focus - 2;
+    if (sel < 0) _scroll = 0;
+    else if (sel < _scroll) _scroll = sel;
+    else if (sel >= _scroll + SHOWN) _scroll = sel - SHOWN + 1;
+  }
   bool match(const ContactInfo& c) {
     switch (_type) {
       case CHATS: if (c.type != ADV_TYPE_CHAT) return false; break;
@@ -180,6 +191,8 @@ private:
   int _n = 0, _focus = 2, _scroll = 0;
   uint8_t _type = ALL, _sort = RECENT;
   uint32_t _gen = 0, _built = 0;
+  int _lo = 0, _hi = L::H;                       // the rows of the screen being drawn
+  motion::RowMark _hl{TOP, ROW, TOP + ROW * SHOWN};
   String _filter;
 };
 
