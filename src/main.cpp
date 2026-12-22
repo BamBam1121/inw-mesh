@@ -17,6 +17,7 @@
 #include <soc/usb_serial_jtag_reg.h>
 #include "power.h"
 #include "eco_power.h"
+#include "camerashy.h"
 #include "cpu_sleep.h"
 #include "nfcapp.h"
 #include "sleep_deadline.h"
