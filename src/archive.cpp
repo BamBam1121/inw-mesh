@@ -45,12 +45,16 @@ static void writeAll() {
   while (done < s_n) {
     const ConvKey k = s_q[done].conv;
     pathFor(k, path, sizeof(path));
+    // How long it was, asked before it is opened for writing: size() of a file that open()
+    // has just made is whatever was in memory (Arduino's File never fills it in), and a new
+    // chat's first messages were taken for a failed write and written twice.
+    size_t had = 0;
+    if (SD.exists(path)) { File was = SD.open(path, FILE_READ); if (was) { had = was.size(); was.close(); } }
     File f = SD.open(path, FILE_APPEND);
     if (!f) { sdWriteFailed("messages"); break; }   // the card went: rest it, try again later
     // Every queued message of this chat in one open, in order. They leave the queue only once
     // the file has grown by all of it: a full card takes the lines without a word (the error
     // comes at close, which reports nothing), and they were gone from history and card both.
-    const size_t had = f.size();
     size_t put = 0;
     for (int i = done; i < s_n; i++) {
       if (!(s_q[i].conv == k)) continue;
