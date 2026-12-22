@@ -9,6 +9,7 @@ void openChannelRegionScope(const uint8_t* secret16);   // settings_ui.cpp
 #include "notify.h"
 #include "fx.h"
 #include "flow.h"
+#include "clip.h"
 #include <Preferences.h>
 
 ConvKey g_openConv;                 // the thread on screen, for notification muting
@@ -69,6 +70,9 @@ class ThreadView;
 static void openQuickReplies(ThreadView* t);
 static void openEmojiPicker(ThreadView* t);
 static void openMessageActions(ThreadView* t, uint32_t id);
+void addContactFlow(const uint8_t* pub, const String& name, uint8_t type);      // contacts.cpp
+void addContactByKeyFlow();
+void addPrivateChannelFlow();
 
 // Chats kept at the top of the list, whatever comes in. A key of their own in NVS.
 static constexpr int MAX_PINS = 12;
@@ -223,6 +227,14 @@ public:
     openEmojiPicker(this);
   }
 
+  // The wheel held while writing: what was copied goes in where the cursor is.
+  bool holds() override { return _sel < 0 && clip::has(); }
+  void hold() override {
+    const String s = clip::line();
+    if (!s.length()) return;
+    if ((int)(_compose.length() + s.length()) > maxLen()) { nav.toast("what you copied is too long to add here"); return; }
+    insertAtCursor(s);
+  }
   int maxLen() const {
     // MeshCore text payload is 160 bytes; channel posts also carry "<name>: ".
     if (_key.type == CONV_CHANNEL && g_node) return max(40, 150 - (int)strlen(g_node->name()));
@@ -792,6 +804,25 @@ static void openMessageActions(ThreadView* tv, uint32_t id) {
   }
   const String text = msg->text;
   m->action("quote into reply", [tv, text] { nav.pop(); tv->setCompose("\"" + text.substring(0, 60) + "\" "); });
+  m->action("copy text", [text] { nav.pop(); clip::copy(text, "message"); });
+  // Someone's public key in it (or a contact link from the app): add them from here.
+  clip::FoundKey fk;
+  if (g_node && clip::findKey(text.c_str(), fk) && !g_node->isSelf(fk.pub)) {
+    if (ContactInfo* c = g_node->contact(fk.pub)) {
+      m->submenu(String("contact: ") + c->name, [fk] { app::openContactDetail(fk.pub); });
+    } else {
+      // Without a name in it: most likely the sender's own, unless they are a contact already.
+      String name = fk.name;
+      if (!name.length() && !out) {
+        name = sender;
+        ContactsIterator it = g_node->startContactsIterator();
+        ContactInfo ci;
+        while (name.length() && it.hasNext(g_node, ci)) if (ci.type && !strcmp(ci.name, sender.c_str())) name = "";
+      }
+      m->submenu("add this key as a contact", [fk, name] { nav.pop(); addContactFlow(fk.pub, name, fk.type); });
+    }
+    m->action("copy the public key", [fk] { char h[65]; mesh::Utils::toHex(h, fk.pub, 32); nav.pop(); clip::copy(h, "public key"); });
+  }
   if (out && (msg->status == ST_FAILED || tv->key().type == CONV_CHANNEL))
     m->action("send again", [tv, id] { nav.pop(); tv->resend(id); });
   const ConvKey ck = tv->key();
@@ -899,6 +930,7 @@ static void openChatMenu(const ConvKey& k) {
     m->toggle("favourite", [pub] { ContactInfo* x = g_node->contact(pub); return x && (x->flags & 1); },
               [pub] { g_node->toggleFavourite(pub); });
     m->submenu("contact details", [pub] { app::openContactDetail(pub); });
+    m->action("copy public key", [pub] { char h[65]; mesh::Utils::toHex(h, pub, 32); nav.pop(); clip::copy(h, "public key"); });
   }
   if (history.last(k)) m->action("clear messages", [k] {
     nav.pop();
@@ -1110,48 +1142,37 @@ static void hashtagSecret(const char* name, uint8_t* out16) {
   memcpy(out16, h, 16);
 }
 
-// Standard base64 (the MeshCore app shows channel keys this way).
-static int b64decode(const char* in, uint8_t* out, int cap) {
-  auto v = [](char c) -> int {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+' || c == '-') return 62;
-    if (c == '/' || c == '_') return 63;
-    return -1;
-  };
-  uint32_t acc = 0; int bits = 0, n = 0;
-  for (; *in && *in != '='; in++) {
-    const int x = v(*in);
-    if (x < 0) return 0;
-    acc = (acc << 6) | x; bits += 6;
-    if (bits >= 8) { bits -= 8; if (n < cap) out[n++] = (acc >> bits) & 0xFF; }
-  }
-  return n;
-}
 
 void joinChannelFlow();
 void ChatListView::newChatMenu() {
   auto* m = new MenuView("New");
   m->action("message a contact", [] { nav.pop(); app::openContacts(); });
   m->action("join a #hashtag channel", [] { nav.pop(); joinChannelFlow(); });
-  m->action("add private channel (key)", [] {
-    nav.pop();
-    prompt("Private channel", "channel name", "", 30, [](const String& name) {
-      if (!name.length()) return;
-      prompt("Channel key", "32 hex chars, or base64 from the app", "", 44, [name](const String& key) {
-        uint8_t s[32] = {0};
-        bool ok = false;
-        if (key.length() == 32) ok = mesh::Utils::fromHex(s, 16, key.c_str());
-        else if (key.length() == 24 || key.length() == 44) {
-          ok = b64decode(key.c_str(), s, sizeof(s)) >= 16;
-        }
-        if (!ok) { nav.toast("that key is not valid"); return; }
-        nav.toast(g_node && g_node->addChannelNamed(name.c_str(), s) ? "channel added" : "no free channel slot");
-      });
-    });
-  });
+  m->action("add private channel (key)", [] { nav.pop(); addPrivateChannelFlow(); });
+  m->action("add a contact by public key", [] { nav.pop(); addContactByKeyFlow(); });
   nav.push(m);
+}
+
+// A name, then the key: the box says whether it sees hex or base64, and stays open with
+// what was typed until it is a key.
+void addPrivateChannelFlow() {
+  prompt("Private channel", "channel name", "", 30, [](const String& in) {
+    String name = in;
+    name.trim();
+    if (!name.length()) return;
+    auto* p = new PromptView("Channel key", "hex or base64, as the app shows it", "", 64, [name](const String& key) {
+      uint8_t s[16];
+      String say;
+      if (!g_node || !clip::channelKey(key, s, say)) return;
+      int idx = g_node->findChannelBySecret(s);
+      if (idx >= 0) nav.toast("you have that channel already");
+      else if (g_node->addChannelNamed(name.c_str(), s)) { nav.toast("channel added"); idx = g_node->findChannelBySecret(s); }
+      else { nav.toast("no free channel slot (40)"); return; }
+      app::openThreadForChannel(idx);
+    });
+    p->live = [](const String& v, String& say) { uint8_t s[16]; return clip::channelKey(v, s, say); };
+    nav.push(p);
+  });
 }
 
 void joinChannelFlow() {

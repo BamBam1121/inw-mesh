@@ -237,13 +237,26 @@ public:
   void draw(Canvas& g) override;
   void key(char c) override;
   bool backspace() override;
-  const char* typed(int& before) override { before = _buf.length(); return _buf.c_str(); }
+  const char* typed(int& before) override { before = cursorAt(); return _buf.c_str(); }
   void press() override { commit(); }
+  bool holds() override;                   // the wheel held: what was copied goes in
+  void hold() override { paste(); }
+  bool moveCursor(int steps, bool firstOfHold) override;
   void rotate(int) override;
   void tick() override;
   bool wantsAllKeys() override { return true; }
+  // Looks at what is typed after every key: what it says is shown under the box, and while
+  // it answers false the box stays open instead of losing what was typed.
+  std::function<bool(const String&, String&)> live;
+  void paste();                            // what was copied (clip.h)
 private:
   void commit();
+  void check();
+  int cursorAt() const { return _cur < 0 || _cur > (int)_buf.length() ? (int)_buf.length() : _cur; }
+  int _cur = -1, _winStart = 0;            // the cursor's place in _buf (-1: the end), and the first character shown
+  int _spaceAt = -1;                       // the space last typed: a hold of it moves the cursor and takes it back
+  bool _fine = true;
+  String _say;
   String _title, _hint, _buf;
   size_t _maxLen;
   std::function<void(const String&)> _done;

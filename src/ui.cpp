@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "clip.h"
 #include "fx.h"
 #include "flow.h"
 #include "app.h"
@@ -1121,15 +1122,25 @@ void PromptView::draw(Canvas& g) {
     for (size_t i = 0; i + (peek ? 1 : 0) < _buf.length(); i++) shown += '*';
     if (peek) shown += _buf[_buf.length() - 1];
   }
-  char safe[200];
+  char safe[200], before[200];
   sanitize(shown.c_str(), safe, sizeof(safe));
-  // Keep the caret end in view (and clear of the eye).
+  // How far along the shown text the cursor is. Starred, it is a character for a character.
+  if (hidden) { before[0] = 0; _winStart = 0; }
+  else sanitize(_buf.substring(0, cursorAt()).c_str(), before, sizeof(before));
+  const int len = strlen(safe), sp = hidden ? min(cursorAt(), len) : min((int)strlen(before), len);
+  // Keep the cursor in view (and clear of the eye): at the end, the end of the text; moved
+  // back into it, with a little of what is before it.
   const int room = fw - (_secret ? 56 : 26);
-  const char* p = safe;
-  while (*p && g.textWidth(p) > room) p++;
+  auto width = [&](int a, int b) { char part[200]; strlcpy(part, safe + a, min((size_t)(b - a + 1), sizeof(part))); return (int)g.textWidth(part); };
+  int start = _cur < 0 ? 0 : min(_winStart, sp);
+  while (_cur >= 0 && start > 0 && width(start, sp) < room / 3) start--;
+  while (start < sp && width(start, sp) > room) start++;
+  _winStart = start;
   g.setTextColor(t.white, t.panel);
-  g.drawString(p, fx + 10, fy + 6);
-  if (_caret) g.fillRect(fx + 12 + g.textWidth(p), fy + 8, 3, 21, t.green);
+  g.setClipRect(fx + 8, fy, room + 6, fh);
+  g.drawString(safe + start, fx + 10, fy + 6);
+  g.clearClipRect();
+  if (_caret) g.fillRect(fx + (_cur < 0 ? 12 : 9) + width(start, sp), fy + 8, _cur < 0 ? 3 : 2, 21, t.green);
   g.setFont(&fonts::Font2);
   char cnt[16];
   snprintf(cnt, sizeof(cnt), "%u/%u", (unsigned)_buf.length(), (unsigned)_maxLen);
@@ -1143,7 +1154,12 @@ void PromptView::draw(Canvas& g) {
     g.fillCircle(ex, ey, 3, ec);
     if (!_show) { g.drawLine(ex - 11, ey + 7, ex + 11, ey - 7, ec); g.drawLine(ex - 11, ey + 8, ex + 11, ey - 6, t.panel); }
     g.drawString(_show ? "turn the wheel to hide" : "turn the wheel to show", 12, fy + fh + 6);
+  } else if (_say.length()) {
+    g.setTextColor(_fine ? t.green : t.amber, t.bg);
+    drawUtf8(g, _say.c_str(), 12, fy + fh + 6, L::W - 40 - g.textWidth(cnt));
   }
+  g.setTextColor(t.dim, t.bg);
+  if (clip::has()) g.drawString("hold the wheel to paste what you copied", 12, L::H - 40);
   g.drawString("enter saves  -  backspace on empty cancels  -  hold orange for 123", 12, L::H - 20);
 }
 
@@ -1156,17 +1172,64 @@ void PromptView::rotate(int) {
 void PromptView::key(char c) {
   if (c == '\n') { commit(); return; }
   if ((uint8_t)c < 0x20 || (uint8_t)c > 0x7E || _buf.length() >= _maxLen) return;
-  _buf += c;
+  const int at = cursorAt();
+  if (_cur < 0) _buf += c;
+  else { _buf = _buf.substring(0, at) + c + _buf.substring(at); _cur = at + 1; }
+  _spaceAt = c == ' ' ? at : -1;
   _caret = true;
-  _typedAt = millis();
-  dirty = true;
+  _typedAt = _cur < 0 ? millis() : 0;            // the character just typed shows only at the end
+  check();
 }
 
 bool PromptView::backspace() {
   if (!_buf.length()) return false;
-  _buf.remove(_buf.length() - 1);
-  dirty = true;
+  const int at = cursorAt();
+  if (!at) return true;                          // nothing before the cursor: the box stays
+  int n = at - 1;                                // a whole character: a name's emoji is 4 bytes
+  while (n > 0 && ((uint8_t)_buf[n] & 0xC0) == 0x80) n--;
+  _buf.remove(n, at - n);
+  if (_cur >= 0) _cur = n;
+  _caret = true;
+  _typedAt = 0;
+  check();
   return true;
+}
+
+void PromptView::check() {
+  _say = ""; _fine = true;
+  if (live) _fine = live(_buf, _say);
+  dirty = true;
+}
+
+bool PromptView::holds() { return clip::has(); }
+
+bool PromptView::moveCursor(int steps, bool firstOfHold) {
+  if (!steps || !_buf.length()) return false;
+  int at = cursorAt();
+  if (firstOfHold && _spaceAt >= 0 && _spaceAt < (int)_buf.length() && _buf[_spaceAt] == ' ') {
+    _buf.remove(_spaceAt, 1);                            // the space that started the hold
+    if (at > _spaceAt) at--;
+  }
+  _spaceAt = -1;
+  const int n = _buf.length();
+  for (; steps < 0 && at > 0; steps++) { at--; while (at > 0 && ((uint8_t)_buf[at] & 0xC0) == 0x80) at--; }
+  for (; steps > 0 && at < n; steps--) { at++; while (at < n && ((uint8_t)_buf[at] & 0xC0) == 0x80) at++; }
+  _cur = at >= n ? -1 : at;
+  _caret = true; _blink = millis();
+  _typedAt = 0;
+  check();
+  return true;
+}
+
+void PromptView::paste() {
+  if (!clip::has()) { nav.toast("nothing copied yet"); return; }
+  const String s = clip::line();
+  if (_buf.length() + s.length() > _maxLen) { nav.toast("what you copied is too long for this"); return; }
+  const int at = cursorAt();
+  _buf = _buf.substring(0, at) + s + _buf.substring(at);
+  if (_cur >= 0) _cur = at + s.length();
+  _typedAt = 0;
+  check();
 }
 
 void PromptView::tick() {
@@ -1175,6 +1238,8 @@ void PromptView::tick() {
 }
 
 void PromptView::commit() {
+  check();
+  if (!_fine) { nav.toast(_say.length() ? _say.c_str() : "that can't be used"); return; }
   auto fn = _done;
   const String v = _buf;
   nav.pop();

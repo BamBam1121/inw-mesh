@@ -2,6 +2,7 @@
 #include "node.h"
 #include "history.h"
 #include "notify.h"
+#include "clip.h"
 #include <esp_heap_caps.h>
 #include <algorithm>
 
@@ -23,6 +24,63 @@ static String pathText(uint8_t pathLen) {
   if (pathLen == OUT_PATH_UNKNOWN) return "flood";
   const uint8_t n = pathLen & 63;
   return n == 0 ? String("direct") : String(n) + (n == 1 ? " hop" : " hops");
+}
+
+// ---- adding one by its key ----------------------------------------------------------------
+void addContactFlow(const uint8_t* pubIn, const String& name, uint8_t type) {
+  uint8_t pub[32];
+  memcpy(pub, pubIn, 32);
+  char hint[40];
+  snprintf(hint, sizeof(hint), "a name for %02x%02x%02x%02x...", pub[0], pub[1], pub[2], pub[3]);
+  auto* p = new PromptView("Add contact", hint, name, 31, [pub, type](const String& in) {
+    String nm = in;
+    nm.trim();
+    if (!g_node || !nm.length()) return;
+    if (g_node->contact(pub)) { nav.toast("you have that contact already"); return; }
+    ContactInfo ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.id = mesh::Identity(pub);
+    strlcpy(ci.name, nm.c_str(), sizeof(ci.name));
+    ci.type = type;
+    ci.out_path_len = OUT_PATH_UNKNOWN;
+    ci.lastmod = app::now();
+    if (!g_node->addContact(ci)) { nav.toast("contact list is full"); return; }
+    g_node->saveContactsNow();
+    app::openContactDetail(pub);
+    nav.toast("added. they need your key or advert too", 4000);
+  });
+  // Enter with no name closed the box without a word, and the key was gone.
+  p->live = [](const String& v, String& say) {
+    String s = v;
+    s.trim();
+    if (s.length()) return true;
+    say = "needs a name";
+    return false;
+  };
+  nav.push(p);
+}
+
+// The key typed or pasted: the box counts it, and stays open until it is one.
+void addContactByKeyFlow() {
+  auto* p = new PromptView("Add by public key", "64 hex characters, or a contact link", "", 160, [](const String& s) {
+    clip::FoundKey k;
+    if (!clip::findKey(s.c_str(), k)) return;
+    if (g_node && g_node->contact(k.pub)) { nav.toast("you have that contact already"); app::openContactDetail(k.pub); return; }
+    addContactFlow(k.pub, k.name, k.type);
+  });
+  p->live = [](const String& v, String& say) {
+    clip::FoundKey k;
+    if (clip::findKey(v.c_str(), k)) {
+      if (g_node && g_node->isSelf(k.pub)) { say = "that is this device's own key"; return false; }
+      say = "a public key: good";
+      return true;
+    }
+    int n = 0;
+    while (n < (int)v.length() && clip::nib(v[n]) >= 0) n++;
+    if (v.length()) say = n == (int)v.length() ? String(n) + " of 64" : String("no public key in that yet");
+    return false;
+  };
+  nav.push(p);
 }
 
 // ---- list ------------------------------------------------------------------------------------
@@ -401,7 +459,8 @@ static void buildContact(MenuView& m, const uint8_t* pubIn) {
   m.info("distance", [pub]() -> String { ContactInfo* x = g_node->contact(pub); double la, lo;
     if (!x || (!x->gps_lat && !x->gps_lon) || !app::myPosition(la, lo)) return String("-");
     return String(app::fmtDistance(app::distanceKm(la, lo, x->gps_lat / 1e6, x->gps_lon / 1e6))); });
-  m.info("key", [pub]() -> String { char h[20]; mesh::Utils::toHex(h, pub, 8); return String(h); });
+  m.value("public key", [pub]() -> String { char h[20]; mesh::Utils::toHex(h, pub, 6); return String(h) + "...  copy"; },
+          [pub] { char h[65]; mesh::Utils::toHex(h, pub, 32); clip::copy(h, "public key"); });
   m.header("manage");
   if (c->gps_lat || c->gps_lon) {
     const double la = c->gps_lat / 1e6, lo = c->gps_lon / 1e6;

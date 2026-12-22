@@ -5,6 +5,7 @@
 #include "app.h"
 #include "node.h"
 #include "flow.h"
+#include "clip.h"
 #include "history.h"
 #include "dataio.h"
 #include "haptic.h"
@@ -65,7 +66,8 @@ static void profileMenu() {
         nav.toast("saved - advert to tell the mesh");
       });
     });
-    v.info("public key", []() -> String { char h[20]; mesh::Utils::toHex(h, g_node->self_id.pub_key, 8); return String(h) + "..."; });
+    v.value("public key", []() -> String { char h[20]; mesh::Utils::toHex(h, g_node->self_id.pub_key, 6); return String(h) + "...  copy"; },
+            [] { char h[65]; mesh::Utils::toHex(h, g_node->self_id.pub_key, 32); clip::copy(h, "public key"); });
     v.action("show my QR code", [] { qr::showMine(); });   // the MeshCore app scans it to add you
     v.header("position");
     v.info("advert position", []() -> String {
@@ -442,6 +444,7 @@ static void channelMenu(int idx) {
     return *regions::defaultName() ? String("default ") + regions::defaultName() : String("none");
   }, [secret] { scopeMenu(secret); });
   m->info("key", [secret]() -> String { char h[40]; mesh::Utils::toHex(h, secret, 16); return String(h); });
+  m->action("copy key", [secret] { char h[40]; mesh::Utils::toHex(h, secret, 16); clip::copy(h, "channel key"); });
   m->info("messages", [secret]() -> String { return String(history.count(ConvKey::channel(secret))); });
   m->action("mark all read", [secret] { history.markRead(ConvKey::channel(secret)); nav.toast("done"); });
   m->action("clear history", [secret] {
@@ -455,6 +458,7 @@ static void channelMenu(int idx) {
   nav.push(m);
 }
 
+void addPrivateChannelFlow();      // chats.cpp
 static void channelsMenu() {
   auto* m = new MenuView("Channels");
   m->rebuild = [](MenuView& v) {
@@ -469,6 +473,7 @@ static void channelsMenu() {
     }
     v.header(String(n) + " of " + String(MAX_GROUP_CHANNELS) + " slots used");
     v.action("+ join #hashtag channel", [] { joinChannelFlow(); });
+    v.action("+ add private channel (key)", [] { addPrivateChannelFlow(); });
   };
   m->rebuild(*m);
   nav.push(m);
