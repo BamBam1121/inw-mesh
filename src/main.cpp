@@ -2172,7 +2172,7 @@ void setup() {
   bootStep("radio", s_radioOk, rinfo);
   if (s_radioOk) logs.add(LOG_INFO, "radio up");
   else logs.add(LOG_ERROR, "radio init failed: %s", s_radioFault);
-  if (s_radioOk) keepEssentials();
+  if (s_radioOk) keepEssentialsSoon();
   if (s_radioOk) {
     importPrefsAfterNode(report, sizeof(report));
     bootStep("import", true, report);

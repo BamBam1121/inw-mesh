@@ -675,7 +675,11 @@ static const struct { const char* key; const char* path; size_t max; } KEEP[] = 
   {"pr", "/prefs.json", 4096},
 };
 
+static SemaphoreHandle_t s_keepMx = nullptr;      // one at a time: a backup calls this too
 void keepEssentials() {
+  if (!s_keepMx) s_keepMx = xSemaphoreCreateMutex();
+  xSemaphoreTake(s_keepMx, portMAX_DELAY);
+  struct Give { ~Give() { xSemaphoreGive(s_keepMx); } } give;
   Preferences p;
   if (!p.begin("inw-keep", false)) return;
   static uint8_t buf[4096], old[4096];
@@ -714,11 +718,25 @@ static void retryFailedSaves() {
 }
 
 static volatile bool s_keepDue = false;
+static volatile bool s_keepRunning = false;
+static void keepTask(void*) {
+  const uint32_t t0 = millis();
+  keepEssentials();
+  if (millis() - t0 > 1000) Serial.printf("[keep] safety copy took %lums (background)\n", (unsigned long)(millis() - t0));
+  s_keepRunning = false;
+  vTaskDelete(nullptr);
+}
+void keepEssentialsSoon() { s_keepDue = true; }
 void keepEssentialsIfDue() {
   retryFailedSaves();
-  if (!s_keepDue) return;
+  // In a task: opening three files waits for whatever the background writer is doing, and
+  // from the loop that stood the whole device still (17 s, measured on a T-Deck with a
+  // full store). Not in the first half minute, when the first screens are being drawn.
+  if (!s_keepDue || s_keepRunning || millis() < 30000) return;
+  if (!s_keepMx) s_keepMx = xSemaphoreCreateMutex();
   s_keepDue = false;
-  keepEssentials();
+  s_keepRunning = true;
+  if (xTaskCreatePinnedToCore(keepTask, "keep", 5120, nullptr, 1, nullptr, 0) != pdPASS) { s_keepRunning = false; s_keepDue = true; }
 }
 
 static bool restoreFromKeep(const char* key, const char* path) {
