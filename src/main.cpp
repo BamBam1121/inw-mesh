@@ -477,6 +477,10 @@ static void blPinGuard() {
   gpio_set_direction((gpio_num_t)PIN_TFT_BL, GPIO_MODE_OUTPUT);
 }
 
+// Dark this long, the panel itself goes to sleep, and setting it up again is 0.3 s of the next wake. Until then only
+// the light is off: a wake in the first minute, which is most of them, has nothing to wait for (and no panel to find
+// asleep). ECO and battery saver keep it short, their naps wait for the panel.
+static uint32_t panelStaysMs() { return power::eco() || power::saver() ? 5000 : 60000; }
 static void panelWake() {
   if (!s_panelOff) return;
   const uint32_t since = millis() - s_panelAt;
@@ -2646,7 +2650,7 @@ void loop() {
     if (dimmer.asleep()) {
       s_lastDarkAt = millis();
       if (!darkSince) darkSince = millis() | 1;
-      if (!s_panelOff && (int32_t)(millis() - darkSince) > 1000) panelSleep();
+      if (!s_panelOff && millis() - darkSince > panelStaysMs()) panelSleep();
     } else {
       darkSince = 0;
       panelWake();
