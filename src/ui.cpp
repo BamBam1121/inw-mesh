@@ -559,31 +559,27 @@ void Nav::sendCanvas(int dx) {
   if (!_band) _band = (uint16_t*)heap_caps_malloc((size_t)L::W * flow::BAND * 2 * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
   _sentFlows = _band && v && v->flows() && flow::wanted();
   if (!_sentFlows) { _canvas.pushSprite(_d, dx, 0); return; }
+  flow::frame();
   _d->startWrite();
   _d->pushImage(dx, 0, L::W, L::STATUS_H, (lgfx::swap565_t*)_canvas.getBuffer());   // the bar stays plain
   for (int y = L::STATUS_H; y < L::H; y += flow::BAND) sendBand(y, min(flow::BAND, L::H - y), dx);
   _d->endWrite();
-  _flowY = L::STATUS_H; _flowAt = millis();
+  _flowAt = millis();
 }
 
-// Nothing new to show: the colours go on a little, a few rows on each pass of the loop, so
-// the radio, the wheel and the keys never wait for a whole screen.
+// Nothing new to show: the colours go on a little, all rows at once. (A few rows on each pass
+// of the loop left a seam wandering down the screen.)
 void Nav::flowTick() {
   View* v = top();
   if (!_sentFlows || !v || v->dirty || _statusDirty || _trans) return;
   if (!v->flows() || !flow::wanted()) { invalidate(); return; }      // switched off: the plain picture again
-  if (_flowY == L::STATUS_H) {
-    if (millis() - _flowAt < flow::sweepMs()) return;
-    _flowAt = millis();
-  }
+  if (millis() - _flowAt < flow::sweepMs()) return;
+  _flowAt = millis();
+  flow::frame();
   _d->startWrite();
-  for (int i = 0; i < 2 && _flowY < L::H; i++) {
-    const int rows = min(flow::BAND, L::H - _flowY);
-    sendBand(_flowY, rows, 0);
-    _flowY += rows;
-  }
+  for (int y = L::STATUS_H; y < L::H; y += flow::BAND) sendBand(y, min(flow::BAND, L::H - y), 0);
   _d->endWrite();
-  if (_flowY >= L::H) { _flowY = L::STATUS_H; flowRounds++; }
+  flowRounds++;
 }
 
 // Every change of screen is animated (fx::transition): save what's showing now, and

@@ -35,6 +35,9 @@ void touched();                            // someone is using it: full pace aga
 bool lively();                             // something above is still playing
 uint32_t sweepMs();                        // how often the whole screen should have been renewed
 
+// The colours go on to now. Only as a whole picture is about to be sent: rows sent by
+// themselves in between are made with the colours the others already have.
+void frame();
 // Rows y0.. of a finished picture (RGB565 as the sprite keeps it, high byte first), copied
 // to out with the flow behind them.
 void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out);

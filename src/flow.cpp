@@ -66,7 +66,11 @@ float fall(float x) {
   return s_gauss[i] + (s_gauss[i + 1] - s_gauss[i]) * (f - i);
 }
 
-void step() {
+// What is on the panel is all of one moment: the time, the drift and the ripples stand
+// still until the next frame(), which comes only with a picture sent from top to bottom.
+float s_tau = 0, s_shown = 0;
+uint32_t s_frameAt = 0;
+void advance() {
   const uint32_t now = millis();
   uint32_t dt = now - s_last;
   s_last = now;
@@ -76,6 +80,7 @@ void step() {
   const float pace = idle < 8000 ? 1.0f : idle > 12000 ? 0.7f : 1.0f - 0.3f * (idle - 8000) / 4000.0f;
   s_phase += dt * pace / LOOP_MS;
   if (s_phase >= 1) s_phase -= 1;
+  s_tau = (float)(s_phase * 2 * M_PI); s_shown = s_drift; s_frameAt = now;
 }
 
 // One row of cells at height y (pixels): the flow there, 8 bits and 8 of fraction.
@@ -84,8 +89,8 @@ struct Blob { float x, y, k; };
 constexpr float TOP = 65535 - 2048;
 
 void cells(Cell* out, int cols, int y, int w, int h, const Blob* bl, float tau, const float* bendY) {
-  const uint32_t now = millis();
-  const float inv = 1.0f / w, Y = y * inv + s_drift;
+  const uint32_t now = s_frameAt;
+  const float inv = 1.0f / w, Y = y * inv + s_shown;
   const float bendX = 0.10f * sinf(5.2f * Y + tau) + 0.05f * sinf(9.0f * Y - 2 * tau + 1);
   for (int c = 0; c < cols; c++) {
     const float px = (float)(c * CELL), X = px * inv;
@@ -99,7 +104,7 @@ void cells(Cell* out, int cols, int y, int w, int h, const Blob* bl, float tau, 
     float glow = 0;
     for (const Ripple& r : s_rip) {
       if (!r.at) continue;
-      const uint32_t age = now - r.at;
+      const uint32_t age = now - r.at;               // one begun since is far past the end: not yet
       if (age >= REACT_MS) continue;
       const float d = sqrtf((px - r.x) * (px - r.x) + (y - r.y) * (y - r.y)) - age * r.speed;
       const float left = 1.0f - (float)age / REACT_MS;
@@ -182,14 +187,14 @@ bool lively() {
   for (const Ripple& r : s_rip) if (r.at && millis() - r.at < REACT_MS) return true;
   return false;
 }
+void frame() { advance(); }
 uint32_t sweepMs() { return lively() ? 50 : millis() - s_touchedAt < 8000 ? 90 : 160; }
 
 void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out) {
-  step();
-  const float tau = (float)(s_phase * 2 * M_PI);
+  const float tau = s_tau;
   const float sn = sinf(tau), cs = cosf(tau), hh = (float)h / w;    // heights are in screen widths, so blobs are round
   // The drift goes round too: the blobs repeat down an endless page.
-  auto wrap = [&](float y) { const float span = hh * 1.9f; float d = y * hh / 0.75f; d += span * roundf((s_drift + hh / 2 - d) / span); return d; };
+  auto wrap = [&](float y) { const float span = hh * 1.9f; float d = y * hh / 0.75f; d += span * roundf((s_shown + hh / 2 - d) / span); return d; };
   const Blob bl[BLOBS] = {
     { 0.18f + 0.16f * cs, wrap(0.12f + 0.12f * sn), 1.6f / (0.34f * 0.34f) },
     { 0.85f + 0.12f * sinf(tau + 1), wrap(0.22f + 0.14f * cs), 1.6f / (0.36f * 0.36f) },

@@ -121,7 +121,6 @@ private:
   uint8_t _bandI = 0;
   bool _laid = false;                            // a toast, banner or shake was in the last picture
   bool _sentFlows = false, _oldFlows = false;    // the last picture sent, and the one a change starts from, had them
-  int _flowY = 0;                                // the next rows whose colours go on
   uint32_t _flowAt = 0;                          // when this round of them began
 public:
   void cancelTransition() { _trans = 0; }   // e.g. the screen is about to go dark anyway
