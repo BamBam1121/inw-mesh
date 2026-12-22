@@ -52,9 +52,10 @@ bool supported() {
 bool replacesOther() {
   static int8_t known = -1;
   if (known >= 0) return known;
-  known = 0;
+  // known is set once, at the end: the automatic check asks from its task, and Settings
+  // may ask at the same time.
   const esp_partition_t* next = esp_ota_get_next_update_partition(nullptr);
-  if (!next || next == esp_ota_get_running_partition()) return false;
+  if (!next || next == esp_ota_get_running_partition()) { known = 0; return false; }
   static const char* const MARKS[] = {"github.io/inw-mesh", "squatchmesh.com", "[INW] boot"};
   const size_t ML = 18, CHUNK = 4096;                              // ML: the longest of them
   uint8_t* buf = (uint8_t*)malloc(CHUNK + ML);
@@ -75,9 +76,10 @@ bool replacesOther() {
     memmove(buf, buf + have - carry, carry);
   }
   free(buf);
-  known = app && whole && !ours;
-  if (known) logs.add(LOG_WARN, "another firmware is in the update slot (%s): updates won't replace it by themselves", next->label);
-  return known;
+  const bool other = app && whole && !ours;
+  if (other) logs.add(LOG_WARN, "another firmware is in the update slot (%s): updates won't replace it by themselves", next->label);
+  known = other;
+  return other;
 }
 
 // "1.2.10" > "1.2.9", and a release comes after its betas:
@@ -344,6 +346,8 @@ static void askSite() {
     if (rel.ok && rel.newer) info = rel;
   }
 #endif
+  // Up to a second of reading flash, remembered for tick(): the answer can come mid-scroll.
+  if (info.ok && info.newer && supported()) replacesOther();
   s_answer = info;
 }
 static void askTask(void*) {
