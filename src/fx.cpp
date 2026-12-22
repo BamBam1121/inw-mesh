@@ -488,6 +488,7 @@ namespace k {
 // sprite and a clock that ticks 16 ms per frame, and stops at a chosen moment.
 lgfx::LovyanGFX* s_target = nullptr;
 bool s_test = false, s_stopped = false;
+bool s_canSkip = false;                       // a press ends the change that is playing
 uint32_t s_vclock = 0, s_stopMs = 0, s_frames = 0, s_vstep = 16;
 lgfx::LovyanGFX* P() { return s_target ? s_target : (lgfx::LovyanGFX*)nav.display(); }
 uint32_t tnow() { return s_test ? s_vclock : millis(); }
@@ -495,6 +496,7 @@ bool testStop(uint32_t t0) {
   s_frames++;
   if (!s_test) {
     app::keysPump();                                 // once a frame: keys typed during the animation are kept
+    if (s_canSkip && app::pressedSince(false)) return true;   // and the first of them ends it, on the new screen
 #ifdef BOARD_FX_FRAME_MS
     // The pager draws a frame of a screen change about every 24 ms, evenly. A board
     // that can go faster drew them as quick as it could, unevenly, and the same
@@ -658,6 +660,12 @@ void transition(Trans kind, Canvas& from, Canvas& to) {
     ~Timed() { if (!s_test) Serial.printf("[fxtime] kind %d: %lu frames in %lu ms\n", (int)k, (unsigned long)(s_frames - f0), (unsigned long)(millis() - t0)); }
   } timed(kind);
 #endif
+  // A press or a turn of the wheel wins over a change that is still playing: it ends there
+  // and then, on the finished picture. (Not going dark: that is never waited for.)
+  struct Skip {
+    explicit Skip(bool ok) { s_canSkip = ok; if (ok) app::pressedSince(true); }
+    ~Skip() { s_canSkip = false; }
+  } skip(!s_test && kind != Trans::Sleep);
   if (kind == Trans::Wake)  { screenOn(to); return; }
   if (kind == Trans::Sleep) { screenOff(from); return; }
   // Every theme draws its own (fx_<theme>.cpp); anything one doesn't handle cuts.

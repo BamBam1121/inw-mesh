@@ -241,6 +241,7 @@ public:
   }
 
   bool _pending = false;                 // tiles still to be read from the card
+  bool _empty = false;                   // there are none of what is shown
   void tick() override {
     if (_pending) dirty = true;
     // Finished downloads are written HERE, on the loop task: the SD card shares
@@ -295,6 +296,27 @@ public:
             g.drawFastHLine(sx, sy + k, TILE, t.line);
             g.drawFastVLine(sx + k, sy, TILE, t.line);
           }
+        }
+      }
+    }
+    // Nothing at all of it: said why. An empty map looked broken, with only "no tiles here" in a corner.
+    if (any) _empty = false; else if (!_pending) _empty = true;      // as it was while tiles are looked for: no blinking
+    if (!any && _empty) {
+      const bool fetching = wifi::connected() && ui_settings.tileFetch && !_layer;
+      const char* why = !sdMounted() ? (fetching ? "fetching the map over wi-fi. an sd card would keep it for next time"
+                                                 : "the map needs an sd card with map tiles on it, or wi-fi to fetch them")
+                      : fetching ? nullptr
+                      : _layer ? "no topo map of this place on the sd card"
+                               : "no map of this place on the sd card. with wi-fi on it is fetched as you look";
+      if (why) {
+        uint16_t st[3]; uint8_t ln[3];
+        g.setFont(&fonts::Font2);
+        const int n = wrapText(g, why, L::W - 120, st, ln, 3);
+        g.setTextColor(t.txt, t.panel);
+        for (int i = 0; i < n; i++) {
+          char line[80];
+          snprintf(line, sizeof(line), "%.*s", ln[i], why + st[i]);
+          g.drawString(line, (L::W - g.textWidth(line)) / 2, L::H - 32 - (n - i) * 18);     // under where you are
         }
       }
     }
@@ -361,7 +383,7 @@ public:
     if (wifi::connected() && ui_settings.tileFetch && !_layer)
       snprintf(z, sizeof(z), "z%d  wifi %u tiles", _z, wifi::tilesFetched());
     else
-      snprintf(z, sizeof(z), "z%d%s%s", _z, _layer ? " topo" : "", any ? "" : "  no tiles here");
+      snprintf(z, sizeof(z), "z%d%s%s", _z, _layer ? " topo" : "", any ? "" : "  no tiles");
     drawPill(g, 6, MAP_Y + 4, g.textWidth(z) + 16, 18, t.panel, t.txt, z);
     const double mpp = 156543.03392 * cos(_lat * M_PI / 180.0) / (1 << _z);
     static const double STEPS_M[] = {20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000};

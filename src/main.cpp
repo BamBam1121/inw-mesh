@@ -598,6 +598,7 @@ uint8_t app::signalMask() {
 // keyboard, which remembers only the last key pressed, lost what was typed meanwhile.
 static KeyEvent s_keyq[24];
 static uint8_t s_keyHead = 0, s_keyTail = 0;
+static uint16_t s_keyDowns = 0;          // presses keysPump has seen, for pressedSince
 void app::keysPump() {
   KeyEvent ev;
   while (keyboard.read(ev)) {
@@ -605,7 +606,20 @@ void app::keysPump() {
     if (next == s_keyTail) break;                 // full: the rest stay with the keyboard
     s_keyq[s_keyHead] = ev;
     s_keyHead = next;
+    if (ev.pressed) s_keyDowns++;
   }
+}
+bool app::pressedSince(bool begin) {
+  static uint16_t keys = 0;
+  static bool click = false, side = false;       // held since before: only a new press counts
+  static int turned = 0;
+  const bool c = digitalRead(PIN_ROTARY_PRESS) == LOW, b = digitalRead(PIN_BUTTON) == LOW;
+  const int at = rotary.waiting();
+  if (begin) { keys = s_keyDowns; click = c; side = b; turned = at; return false; }
+  const bool now = s_keyDowns != keys || (c && !click) || (b && !side) || abs(at - turned) >= 6;   // a click and a half: not the wobble of the press that opened this
+  click = click && c;
+  side = side && b;
+  return now;
 }
 static HoldErase s_holdErase;             // backspace held down
 static bool nextKey(KeyEvent& ev) {

@@ -39,6 +39,7 @@ namespace app {
   void     applySound();
   void     applyHaptics();
   void     keysPump();               // read the keyboard now, into the queue the loop takes keys from (fx calls it each frame)
+  bool     pressedSince(bool begin);  // true: notes what is held now. false: has anything been pressed since, or the wheel turned? It stays there for the loop
   bool     screenChangesAnimate();   // the themes' animations between screens (Settings > Display)
   void     setScreenChangesAnimate(bool on);
   // Signal bars (Settings > Display). Sizes: 0 off, 1 small, 2 large.

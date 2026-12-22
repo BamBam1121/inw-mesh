@@ -261,16 +261,26 @@ public:
   bool wantsAllKeys() override { return true; }
   void tick() override {
     if (g_node && g_node->cliGen != _gen) { _gen = g_node->cliGen; _scroll = 0; dirty = true; }
-    if (millis() - _blink > 530) { _blink = millis(); _caret = !_caret; dirty = true; }
+    if (millis() - _blink > 530) { _blink = millis(); _caret = !_caret; _box = true; }
   }
+  // Typing and the cursor's blink: the line you type in, alone.
+  int slideRows(int (&y)[4]) override { if (!_box) return 0; _box = false; y[0] = L::H - 26; y[1] = L::H; return 1; }
+  void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; draw(g); _lo = 0; }
   void key(char c) override {
     if (c == '\n') { run(); return; }
-    if ((uint8_t)c >= 0x20 && _cmd.length() < 60) { _cmd += c; dirty = true; }
+    if ((uint8_t)c >= 0x20 && _cmd.length() < 60) { _cmd += c; _box = true; }
+  }
+  // The wheel held: what was copied goes in.
+  bool holds() override { return clip::has(); }
+  void hold() override {
+    const String s = clip::line();
+    if (_cmd.length() + s.length() > 60) { nav.toast("what you copied is too long for a command"); return; }
+    _cmd += s; dirty = true;
   }
   const char* typed(int& before) override { before = _cmd.length(); return _cmd.c_str(); }
   bool backspace() override {
     if (!_cmd.length()) return false;
-    _cmd.remove(_cmd.length() - 1); dirty = true; return true;
+    _cmd.remove(_cmd.length() - 1); _box = true; return true;
   }
   void rotate(int d) override {
     if (!g_node) return;
@@ -306,6 +316,21 @@ public:
     nav.push(m);
   }
   void draw(Canvas& g) override {
+    g.setFont(&fonts::Font2);
+    if (_lo < L::H - 26) { _box = false; drawLog(g); }
+    const Theme& t = nav.theme();
+    const int y = L::H - 26;
+    g.fillRoundRect(6, y, L::W - 12, 24, 6, t.panel);
+    g.setTextColor(t.green, t.panel);
+    g.drawString(">", 14, y + 4);
+    g.setTextColor(t.white, t.panel);
+    const char* tail = _cmd.c_str();                   // a long one: its end, where the typing is
+    while (*tail && g.textWidth(tail) > L::W - 52) tail++;
+    g.drawString(tail, 28, y + 4);
+    if (_caret) g.fillRect(29 + g.textWidth(tail), y + 5, 2, 14, t.green);
+  }
+private:
+  void drawLog(Canvas& g) {
     const Theme& t = nav.theme();
     ContactInfo* c = g_node ? g_node->contact(_pub) : nullptr;
     char title[48];
@@ -326,17 +351,7 @@ public:
       g.drawString(safe, 10, top + i * 17);
     }
     if (!n) { g.setTextColor(t.dim, t.bg); g.drawString("type a command, or press for a list", 10, top + 4); }
-    const int y = L::H - 26;
-    g.fillRoundRect(6, y, L::W - 12, 24, 6, t.panel);
-    g.setTextColor(t.green, t.panel);
-    g.drawString(">", 14, y + 4);
-    g.setTextColor(t.white, t.panel);
-    const char* tail = _cmd.c_str();                   // a long one: its end, where the typing is
-    while (*tail && g.textWidth(tail) > L::W - 52) tail++;
-    g.drawString(tail, 28, y + 4);
-    if (_caret) g.fillRect(29 + g.textWidth(tail), y + 5, 2, 14, t.green);
   }
-private:
   void run() {
     if (!g_node || !_cmd.length()) return;
     if (!g_node->sendCli(_pub, _cmd.c_str())) nav.toast("send failed");
@@ -346,8 +361,8 @@ private:
   uint8_t _pub[32];
   String _cmd;
   uint32_t _gen = 0, _blink = 0;
-  int _scroll = 0;
-  bool _caret = true;
+  int _scroll = 0, _lo = 0;
+  bool _caret = true, _box = false;
 };
 
 static void loginFlow(const uint8_t* pubIn, bool thenConsole) {

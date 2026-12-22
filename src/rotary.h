@@ -70,6 +70,8 @@ public:
   }
 
   bool pressed() const { return _pressed; }
+  // Counts turned that takeDetents hasn't taken yet; they stay for it.
+  int waiting() const { int16_t now = 0; pcnt_get_counter_value(UNIT, &now); return now - _last + (int)_acc; }
 
 private:
   static constexpr pcnt_unit_t UNIT = PCNT_UNIT_0;

@@ -891,6 +891,20 @@ static String repeaterName(const uint8_t* h, uint8_t sz) {
   return String(b);
 }
 
+// The app's Set Region Scope, from the channel's chat as there.
+static void regionRow(MenuView* m, const ConvKey& ck) {
+  ChannelDetails chd;
+  const int chIdx = ck.type == CONV_CHANNEL && g_node ? g_node->findChannelBySecret(ck.id) : -1;
+  if (chIdx < 0 || !g_node->getChannel(chIdx, chd)) return;
+  uint8_t secret[16];
+  memcpy(secret, chd.channel.secret, 16);
+  m->value("region scope", [secret]() -> String {
+    const char* own = regions::forChannel(secret);
+    if (*own) return String(own);
+    return *regions::defaultName() ? String("default ") + regions::defaultName() : String("none");
+  }, [secret] { openChannelRegionScope(secret); });
+}
+
 static void openMessageActions(ThreadView* tv, uint32_t id) {
   HistMsg* msg = history.find(id);
   if (!msg) return;
@@ -947,18 +961,7 @@ static void openMessageActions(ThreadView* tv, uint32_t id) {
         archive::read(ck, out, 300, (L::W - 24) / 7);
       }, 3600000UL));                              // read once: the card is not re-read every pass
     });
-  // The app's Set Region Scope, from the channel's chat as there.
-  ChannelDetails chd;
-  const int chIdx = ck.type == CONV_CHANNEL && g_node ? g_node->findChannelBySecret(ck.id) : -1;
-  if (chIdx >= 0 && g_node->getChannel(chIdx, chd)) {
-    uint8_t secret[16];
-    memcpy(secret, chd.channel.secret, 16);
-    m->value("region scope", [secret]() -> String {
-      const char* own = regions::forChannel(secret);
-      if (*own) return String(own);
-      return *regions::defaultName() ? String("default ") + regions::defaultName() : String("none");
-    }, [secret] { openChannelRegionScope(secret); });
-  }
+  regionRow(m, ck);
   m->header("details");
   m->info("time", [id]() -> String { HistMsg* x = history.find(id); return String(x && x->ts ? clockText(x->ts, true) : "unknown"); });
   if (!out) {
@@ -1044,11 +1047,19 @@ static void openChatMenu(const ConvKey& k) {
     m->submenu("contact details", [pub] { app::openContactDetail(pub); });
     m->action("copy public key", [pub] { char h[65]; mesh::Utils::toHex(h, pub, 32); nav.pop(); clip::copy(h, "public key"); });
   }
+  regionRow(m, k);
+  ChannelDetails ch;
+  const int idx = k.type == CONV_CHANNEL && g_node ? g_node->findChannelBySecret(k.id) : -1;
+  if (idx >= 0 && g_node->getChannel(idx, ch)) {
+    uint8_t s[16];
+    memcpy(s, ch.channel.secret, 16);
+    m->action("copy channel key", [s] { char h[33]; mesh::Utils::toHex(h, s, 16); nav.pop(); clip::copy(h, "channel key"); });
+  }
   if (history.last(k)) m->action("clear messages", [k] {
     nav.pop();
     confirm("Clear this chat?", "removes its messages from this device", [k] { history.clearConv(k); nav.toast("cleared"); });
   });
-  if (k.type == CONV_CHANNEL && g_node && g_node->findChannelBySecret(k.id) >= 0) m->action("leave channel", [k] {
+  if (idx >= 0) m->action("leave channel", [k] {
     nav.pop();
     confirm("Leave channel?", "you can re-join it with the same name or key", [k] {
       const int i = g_node ? g_node->findChannelBySecret(k.id) : -1;
