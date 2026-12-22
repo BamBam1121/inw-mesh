@@ -23,11 +23,29 @@ inline void pinMode(int,int) {}
 inline int digitalRead(int) { return imuLevel; }
 struct SerialMock { template<class... T> void printf(const char*,T...) {} void println(const char*) {} };
 inline SerialMock Serial;
+// Enough of FreeRTOS for the firmware load: the loader runs in a real thread, and the
+// binary semaphores hand over between it and the loop as on the device.
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+inline uint32_t micros() { return fakeNow*1000; }
+struct Semaphore { std::mutex m; std::condition_variable c; bool given=false; };
+using SemaphoreHandle_t=Semaphore*;
+constexpr uint32_t portMAX_DELAY=0xFFFFFFFF; constexpr int pdPASS=1;
+inline SemaphoreHandle_t xSemaphoreCreateBinary() { return new Semaphore; }
+inline void xSemaphoreGive(SemaphoreHandle_t s) { { std::lock_guard<std::mutex> l(s->m); s->given=true; } s->c.notify_one(); }
+inline void xSemaphoreTake(SemaphoreHandle_t s,uint32_t) { std::unique_lock<std::mutex> l(s->m); s->c.wait(l,[&]{return s->given;}); s->given=false; }
+inline bool noTask=false;
+inline int xTaskCreatePinnedToCore(void(*f)(void*),const char*,int,void* a,int,void*,int) {
+  if (noTask) return 0;
+  std::thread(f,a).detach(); return pdPASS;
+}
+inline void vTaskDelete(void*) {}
 ''',
 'Wire.h': r'''#pragma once
 #include <cstdint>
 class TwoWire { public: void beginTransmission(uint8_t) {} int endTransmission() { return 0; }
-uint32_t getClock() { return 400000; } void setClock(uint32_t) {} };
+uint32_t clock=400000; uint32_t getClock() { return clock; } void setClock(uint32_t c) { clock=c; } };
 inline TwoWire Wire;
 ''',
 'Preferences.h': r'''#pragma once
@@ -54,7 +72,10 @@ inline const bool bosch_firmware_type=false;
 #include <Wire.h>
 #include <cassert>
 constexpr int BHY2_OK=0;
-struct bhy2_dev {};
+using bhy2_delay_us_fptr_t=void(*)(uint32_t,void*);
+inline void ownDelayUs(uint32_t us,void*) { fakeNow+=us/1000; }
+struct bhy2_dev { struct { bhy2_delay_us_fptr_t delay_us=ownDelayUs; } hif; };
+inline int loadsToFail=0, loads=0;
 struct bhy2_virt_sensor_conf { float sample_rate; };
 struct bhy2_data_xyz { int16_t x,y,z; };
 inline bhy2_data_xyz pose{0,0,4096};
@@ -85,10 +106,17 @@ struct InterruptConfig {
 };
 enum class SensorRemap { BOTTOM_LAYER_TOP_LEFT_CORNER };
 class SensorBHI260AP {
-  bhy2_dev dev; uint32_t lastRaw=0;
+  bhy2_dev dev; uint32_t lastRaw=0; void (*progress)(uint32_t,uint32_t,void*)=nullptr;
 public:
   void setPins(int) {} void setFirmware(const uint8_t*,size_t,bool) {} void setBootFromFlash(bool) {}
-  bool begin(TwoWire&,uint8_t) { return true; }
+  void setUpdateProcessCallback(void (*cb)(uint32_t,uint32_t,void*)) { progress=cb; }
+  bool begin(TwoWire& w,uint8_t) {          // 1.8 s of 1 ms pieces, then a wait for it to start
+    ++loads;
+    for (uint32_t i=0;i<1800;++i) { assert(w.clock==1000000); fakeNow+=1; if (progress) progress(i,1800,nullptr); }
+    dev.hif.delay_us(50000,nullptr);
+    assert(w.clock==1000000);
+    return loadsToFail ? (--loadsToFail,false) : true;
+  }
   const char* getError() { return "simulated"; }
   void setRemapAxes(SensorRemap) {} bhy2_dev* getDev() { return &dev; }
   bool onResultEvent(uint8_t id,Callback cb) {
@@ -152,7 +180,32 @@ void frames(int count,bool off=true) {
 int main(int argc,char** argv) {
   std::string scenario=argc>1?argv[1]:"normal";
   if (scenario=="stop") rejectStop=true;
+  if (scenario=="load-no-task") noTask=true;
+  if (scenario=="load-again") loadsToFail=1;
+  if (scenario=="load-broken") loadsToFail=2;
+  const uint32_t t0=millis();
   motion::begin();
+  if (noTask) {                             // in one go, as it always was
+    assert(millis()-t0>=1800 && rates[4]==25 && Wire.clock==400000 && loads==1);
+    return 0;
+  }
+  assert(millis()==t0 && rates[4]==0 && motion::needsFastPolling());
+  // In turns with the loop: none long, the bus as the loop knows it in between.
+  int turns=0;
+  while (motion::needsFastPolling() && rates[4]==0) {
+    assert(++turns<2000);
+    if (scenario=="load-off" && turns==20) { motion::setRaiseToWake(false); motion::setStayOnHeld(false); }
+    fakeNow+=2;
+    const uint32_t t=millis(); const int l=loads;
+    motion::refreshForAlert();              // a message meanwhile must not touch the sensor
+    motion::tick(turns&1);
+    assert(Wire.clock==400000 && (millis()-t<=10 || loads>l));
+  }
+  assert(turns>100);
+  if (scenario=="load-off") { assert(rates[4]==0 && loads==1 && !std::strcmp(motion::state(),"off")); return 0; }
+  if (scenario=="load-broken") { assert(loads==2 && !std::strcmp(motion::state(),"not responding")); return 0; }
+  assert(loads==(scenario=="load-again" ? 2 : 1));
+  if (scenario=="load-again") return 0;
   assert(rates[4]==25);
   motion::tick(true);
   if (scenario=="stop") {
@@ -257,7 +310,7 @@ with tempfile.TemporaryDirectory(prefix='motion-sleep-test-') as directory:
     binary = temp / 'check'
     subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror',
                     f'-I{temp}',f'-I{ROOT / "src"}',str(temp/'motion.cpp'),
-                    str(temp/'motion_test.cpp'),'-o',str(binary)],check=True)
-    for scenario in ('normal','stop','turn-after-sleep'):
+                    str(temp/'motion_test.cpp'),'-pthread','-o',str(binary)],check=True)
+    for scenario in ('normal','stop','turn-after-sleep','load-no-task','load-again','load-broken','load-off'):
         subprocess.run([str(binary),scenario],check=True)
         print(f'Motion sleep {scenario}: passed')
