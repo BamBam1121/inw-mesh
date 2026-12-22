@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "fx.h"
+#include "flow.h"
 #include "app.h"
 #include "statusbar.h"
 #include "node.h"
@@ -145,7 +146,7 @@ void drawStatusBar(lgfx::LovyanGFX& d, const Theme& t, bool withClock) {
     char b[12];
     snprintf(b, sizeof(b), "%u new", un);
     d.fillRoundRect(x, 2, d.textWidth(b) + 8, 13, 6, t.amber);
-    d.setTextColor(t.bg, t.amber);
+    d.setTextColor(inkOn(t.bg), t.amber);
     d.drawString(b, x + 4, 1);
     x += d.textWidth(b) + 14;
   }
@@ -517,7 +518,7 @@ void drawAvatar(Canvas& g, int cx, int cy, int r, const char* name, uint8_t kind
   } else ini[0] = '?';
   if (kind == 10) {                                  // channel
     g.fillCircle(cx, cy, r, t.greenDim);
-    g.setTextColor(t.bg, t.greenDim);
+    g.setTextColor(inkOn(t.bg), t.greenDim);
     g.drawString("#", cx - g.textWidth("#") / 2, cy - 8);
     return;
   }
@@ -545,6 +546,41 @@ void Nav::begin(LGFX* d, Theme* t) {
   _canvas.createSprite(L::W, L::H);
 }
 
+// Rows of the finished picture, with the theme's colours behind them (flow.h).
+void Nav::sendBand(int y, int rows, int dx) {
+  flow::band((const uint16_t*)_canvas.getBuffer(), L::W, L::H, y, rows, _band);
+  _d->pushImage(dx, y, L::W, rows, (lgfx::swap565_t*)_band);
+}
+
+// The finished picture to the panel.
+void Nav::sendCanvas(int dx) {
+  View* v = top();
+  if (!_band) _band = (uint16_t*)heap_caps_malloc((size_t)L::W * flow::BAND * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+  _sentFlows = _band && v && v->flows() && flow::wanted();
+  if (!_sentFlows) { _canvas.pushSprite(_d, dx, 0); return; }
+  _d->startWrite();
+  _d->pushImage(dx, 0, L::W, L::STATUS_H, (lgfx::swap565_t*)_canvas.getBuffer());   // the bar stays plain
+  for (int y = L::STATUS_H; y < L::H; y += flow::BAND) sendBand(y, min(flow::BAND, L::H - y), dx);
+  _d->endWrite();
+  _flowY = L::STATUS_H; _flowAt = millis();
+}
+
+// Nothing new to show: the colours go on a little, a few rows on each pass of the loop, so
+// the radio, the wheel and the keys never wait for a whole screen.
+void Nav::flowTick() {
+  View* v = top();
+  if (!_sentFlows || !v || v->dirty || _statusDirty || _trans) return;
+  if (!v->flows() || !flow::wanted()) { invalidate(); return; }      // switched off: the plain picture again
+  if (_flowY == L::STATUS_H) {
+    if (millis() - _flowAt < flow::sweepMs()) return;
+    _flowAt = millis();
+  }
+  const int rows = min(flow::BAND, L::H - _flowY);
+  sendBand(_flowY, rows, 0);
+  _flowY += rows;
+  if (_flowY >= L::H) _flowY = L::STATUS_H;
+}
+
 // Every change of screen is animated (fx::transition): save what's showing now, and
 // the next draw() animates from it to the new screen. Several changes in one frame
 // (popToHome, replaceTop) make one transition, from the first picture to the last.
@@ -555,6 +591,7 @@ void Nav::beginTransition(uint8_t kind) {
   if ((kind == (uint8_t)fx::Trans::Forward || kind == (uint8_t)fx::Trans::Back) && !app::screenChangesAnimate()) return;
   Canvas* old = fx::scratch();
   if (!old) return;
+  _oldFlows = _sentFlows && top()->flows();
   compose();                               // exactly what's on the panel now
   memcpy(old->getBuffer(), _canvas.getBuffer(), (size_t)L::W * L::H * 2);
   _trans = kind;
@@ -704,16 +741,23 @@ void Nav::draw() {
     // of where it's going, and a toast raised on the way would sit in it half slid
     // in, cut off at the bottom edge, for the whole transition. It slides in after.
     compose(false);
+    bool baked = false;
+    if (old && flow::wanted()) {                      // both pictures with the colours in them, as the panel has them
+      if (_oldFlows) flow::bake((uint16_t*)old->getBuffer(), L::W, L::H);
+      if (v->flows()) { flow::bake((uint16_t*)_canvas.getBuffer(), L::W, L::H); baked = true; }
+    }
+    _sentFlows = false;                               // until the next picture: this one has them baked in
     if (old && app::animationsOk()) fx::transition((fx::Trans)k, *old, _canvas);
     else _canvas.pushSprite(_d, 0, 0);
     if (_toastUntil) _toastAt = millis() | 1;
     if (_bannerUntil) _bannerAt = millis() | 1;
-    v->dirty = !!(_toastUntil || _bannerUntil);
+    v->dirty = baked || _toastUntil || _bannerUntil;
     _statusDirty = false;
     return;
   }
-  if (!v->dirty && !_statusDirty) return;
+  if (!v->dirty && !_statusDirty) { flowTick(); return; }
   if (v->customRender()) {
+    _sentFlows = false;
     v->render(_statusDirty);
     v->dirty = false;
     _statusDirty = false;
@@ -726,7 +770,7 @@ void Nav::draw() {
   fx::draw(_canvas);
   const int sx = fx::shakeX();                        // a failed send shakes the screen
   if (sx) _d->fillRect(sx > 0 ? 0 : L::W + sx, 0, abs(sx), L::H, _t->bg);
-  _canvas.pushSprite(_d, sx, 0);
+  sendCanvas(sx);
   v->dirty = false;
   _statusDirty = false;
 }
@@ -909,7 +953,7 @@ void MenuView::draw(Canvas& g) {
         const int vw = g.textWidth(v);
         if (on && _editing) {
           g.fillRoundRect(rx - vw - 10, y + 1, vw + 14, L::ROW_H - 2, 4, t.green);
-          g.setTextColor(t.bg, t.green);
+          g.setTextColor(inkOn(t.bg), t.green);
           g.drawString(v, rx - vw - 3, y + 2);
           g.setTextColor(t.green, bg);
           g.drawString("<", rx - vw - 22, y + 2);

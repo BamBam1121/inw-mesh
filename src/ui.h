@@ -46,6 +46,9 @@ public:
   virtual void render(bool full) {}
   virtual bool isHome() { return false; }
   virtual bool isLock() { return false; }
+  // The theme's colours drift behind it (flow.h). Not where the plain background is part of
+  // the picture: a map, a game, a QR code, the lock scenes.
+  virtual bool flows() { return !isLock() && !customRender(); }
   virtual bool wantsAllKeys() { return false; }  // don't treat letters as shortcuts
   bool dirty = true;
 };
@@ -103,6 +106,13 @@ private:
   // the next draw() animates to the new one. Holds an fx::Trans.
   uint8_t _trans = 0;
   void beginTransition(uint8_t kind);
+  void sendCanvas(int dx = 0);
+  void flowTick();
+  void sendBand(int y, int rows, int dx);
+  uint16_t* _band = nullptr;
+  bool _sentFlows = false, _oldFlows = false;    // the last picture sent, and the one a change starts from, had them
+  int _flowY = 0;                                // the next rows whose colours go on
+  uint32_t _flowAt = 0;                          // when this round of them began
 public:
   void cancelTransition() { _trans = 0; }   // e.g. the screen is about to go dark anyway
 };

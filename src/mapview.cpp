@@ -180,6 +180,7 @@ static void setNodeShow(NodeShow s) {
 
 class MapView : public View {
 public:
+  bool flows() override { return false; }
   MapView(double lat, double lon, const char* focus) {
     _cache = new TileCache();
     _z = constrain((int)ui_settings.mapZoom, 3, 17);

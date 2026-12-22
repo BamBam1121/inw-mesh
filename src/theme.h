@@ -9,6 +9,10 @@ enum : uint8_t { STYLE_INW = 0, STYLE_BLOCKS, STYLE_HERO, STYLE_AURORA };
 // Squatchmas the same with snow, lights and his holiday outfits.
 enum : uint8_t { SCENE_STYLE = 0, SCENE_HALLOWEEN, SCENE_SQUATCHMAS };
 
+// The background's colour used as ink, on a button or in a round icon: one step of blue off,
+// which nobody sees, so that what is behind the screens (flow.h) doesn't show through the letters.
+inline uint16_t inkOn(uint16_t bg) { return bg ^ 1; }
+
 struct Palette {
     uint32_t bg, panel, line, green, greenDim, txt, dim, amber;
     uint32_t red, white, bubbleIn, bubbleOut, blue, focus, mentionBg;

@@ -8,6 +8,7 @@
 void openChannelRegionScope(const uint8_t* secret16);   // settings_ui.cpp
 #include "notify.h"
 #include "fx.h"
+#include "flow.h"
 
 ConvKey g_openConv;                 // the thread on screen, for notification muting
 
@@ -214,6 +215,7 @@ public:
     }
     _compose = "";
     _sel = -1;
+    flow::wave();
     fx::burst(L::W - 40, L::H - 14);                  // off it goes, in the theme's style
     refresh();
     dirty = true;
@@ -445,7 +447,7 @@ private:
       if (!m) continue;
       newest = max(newest, _ids[i]);
       if (!(m->flags & HF_OUT)) {
-        if (_seeded && _ids[i] > _maxId) { _revealId = _ids[i]; _revealAt = now; }
+        if (_seeded && _ids[i] > _maxId) { _revealId = _ids[i]; _revealAt = now; flow::ripple(L::W / 4, L::H - 70); }
         continue;
       }
       Seen* s = nullptr;

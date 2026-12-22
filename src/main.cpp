@@ -59,6 +59,7 @@
 #include "fieldtools.h"
 #include "netwifi.h"
 #include "fx.h"
+#include "flow.h"
 #include "regional.h"
 #include "extport.h"
 #include "qrview.h"
@@ -243,6 +244,8 @@ void app::applyTheme() {
   theme.apply(display, th.palette, th.style);
   theme.own = themes::isCustom(ui_settings.themeId) && themes::valid(ui_settings.themeId);
   theme.scene = th.scene;
+  flow::theme(theme, ui_settings.themeId);
+  if (flow::suits() && flow::enabled()) theme.dim = flow::readableDim(theme);
   haptic.setPattern(th.vibeMsg.seq, th.vibeMsg.n);
   haptic.setTick(th.tickEffect, th.tickClamp);
   nav.invalidate();
@@ -753,6 +756,7 @@ static void alert(const char* title, const char* text, AlertKind kind, bool sile
   const bool faceDown = motion::faceDown();
   if (ui_settings.wakeOnMessage && !silent && !faceDown) dimmer.wake();
   nav.banner(title, text);
+  flow::ripple(L::W / 2, 40);
   if (silent || quietHours() || faceDown) return;
   if (ui_settings.vibrate) haptic.pattern(vibe.seq, vibe.n);
   if (ui_settings.sound) jingle.play(sound);
@@ -2550,7 +2554,8 @@ void loop() {
         if (nav.top()->moveCursor(detents, !spaceMoved && !pending)) { spaceMoved = true; detents = 0; }
         else if (pending) chars[nchars++] = ' ';          // nothing to move: it was just a space
       }
-      if (detents) nav.rotate(detents);
+      flow::touched();
+      if (detents) { flow::scrolled(-detents * 14); nav.rotate(detents); }
       if (press) nav.press();
       for (uint8_t i = 0; i < nchars; i++) {
         if (chars[i] == '\b') { s_holdErase.pressed(nav.top()); nav.backspace(); continue; }
@@ -2588,6 +2593,8 @@ void loop() {
   { static bool w = false; if (wifi::connected() != w) { w = wifi::connected(); nav.statusChanged(); } }
   {
     static int8_t lv = 0;
+    static uint32_t heard = 0;
+    if (g_node && g_node->heardAt != heard) { heard = g_node->heardAt; if (!dimmer.asleep()) flow::heard(); }
     if (s_sigAsked && g_node && g_node->heardAt && (int32_t)(g_node->heardAt - s_sigAsked) > 0) { s_sigAsked = 0; s_sigRise = millis() | 1; }
     if (s_sigAsked && millis() - s_sigAsked >= 3000) { s_sigAsked = 0; nav.statusChanged(); }
     if (app::signalBars() && app::signalLevel() != lv) {

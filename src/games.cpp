@@ -45,6 +45,7 @@ public:
   GameView(const char* title, const char* key, const char* how) : _title(title), _key(key), _how(how), _best(bestOf(key)) {}
   ~GameView() override { finish(); }
   bool wantsAllKeys() override { return true; }
+  bool flows() override { return false; }            // the game has the screen, and the time
 #if BOARD_HAS_TOUCH
   bool coasts() override { return false; }
 #endif

@@ -4,6 +4,7 @@
 #include <Preferences.h>
 #include "app.h"
 #include "node.h"
+#include "flow.h"
 #include "history.h"
 #include "dataio.h"
 #include "haptic.h"
@@ -734,6 +735,11 @@ static void displayMenu() {
     app::setScreenChangesAnimate(!app::screenChangesAnimate());
     nav.toast(app::screenChangesAnimate() ? "screens change with the theme's animation" : "screens change at once", 3000);
   });
+  // The theme's colours drifting behind the screens (flow.h).
+  m->toggle("flowing background", [] { return flow::enabled(); }, [] {
+    flow::setEnabled(!flow::enabled());
+    app::applyTheme();                              // grey text is a little lighter over it
+  });
   // Signal bars: how well the last packet was heard (dim when nothing was heard lately).
   static const char* const SIG_SIZE[] = {"off", "small", "large"};
   m->adjust("signal bars", []() -> String { return SIG_SIZE[app::signalSize()]; },
@@ -1275,7 +1281,7 @@ public:
         g.fillRoundRect(x, y, tw, th, 8, on ? t.focus : t.panel);
         g.drawRoundRect(x, y, tw, th, 8, on ? t.green : t.line);
         g.fillCircle(x + 26, y + th / 2, 15, on ? t.green : t.greenDim);
-        g.setTextColor(t.bg, on ? t.green : t.greenDim);
+        g.setTextColor(inkOn(t.bg), on ? t.green : t.greenDim);
         g.drawString(TILES[i].icon, x + 26 - g.textWidth(TILES[i].icon) / 2, y + th / 2 - 8);
         g.setTextColor(on ? t.green : t.white, on ? t.focus : t.panel);
         g.drawString(TILES[i].label, x + 50, y + 9);

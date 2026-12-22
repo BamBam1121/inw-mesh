@@ -33,6 +33,7 @@ inline String contactLink() {
 class QrView : public View {
 public:
   explicit QrView(const String& link) : _link(link) {}
+  bool flows() override { return false; }            // on a black theme the code's own black would show the colours
   void draw(Canvas& g) override {
     const Theme& t = nav.theme();
     drawHeader(g, "My QR code");
