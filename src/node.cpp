@@ -180,6 +180,7 @@ uint32_t InwNode::sleepBudgetMs(uint32_t now) const {
 
 void InwNode::tick() {
   const uint32_t now = millis();
+  _contactsHad = getNumContacts();
   for (auto& p : _pending) {
     if (!p.used || (int32_t)(now - p.deadline) < 0) continue;
     HistMsg* m = history.find(p.histId);
@@ -405,6 +406,9 @@ void InwNode::onChannelMessageRecv(const mesh::GroupChannel& ch, mesh::Packet* p
 void InwNode::onDiscoveredContact(ContactInfo& contact, bool is_new, uint8_t path_len, const uint8_t* path) {
   MyMesh::onDiscoveredContact(contact, is_new, path_len, path);
   _contactsGen++;
+  // MeshCore's is_new means "new, and not added": with contacts added by themselves, as they
+  // are by default, nobody was ever told of one. Added just now: there is one more of them.
+  if (getNumContacts() > _contactsHad) { _contactsHad = getNumContacts(); is_new = true; }
   if (is_new) emit(NodeEvent::NewContact, &contact);
   else emit(NodeEvent::ContactsChanged);
 }

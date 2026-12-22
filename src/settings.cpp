@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "logstore.h"
+#include "haptic.h"
 extern LogStore logs;
 #include <Preferences.h>
 #include <SPIFFS.h>
@@ -31,6 +32,37 @@ static void adopt(UiSettings* s, const uint8_t* buf, size_t len) {
     for (size_t b : ADDED) if (len >= b) n = b;
   }
   memcpy((void*)s, buf, min(n, sizeof(UiSettings)));
+  s->keepSane();
+}
+
+// Nothing vouches for what is inside a copy: one from a failing card, or cut short, can say
+// anything. A screen that goes off after 0 seconds, or a place in a list of 14 that isn't one
+// of them, would stay with the device from then on. What Settings can choose is left as it is.
+void UiSettings::keepSane() {
+  for (bool* b : {&clock24, &gpsSetsClock, &lockOnSleep, &vibrate, &keyHaptics, &scrollTick, &sound, &bootJingle, &notifyDM, &notifyChannel, &notifyRoom,
+                  &notifyNewContact, &channelMentionsOnly, &dnd, &wakeOnMessage, &kbFlash, &dndSchedule, &autoRetry, &autoResetPath, &showHops, &showSnr,
+                  &compactChat, &ignoreOneChar, &miles, &ble, &gpsOn, &gpsLivePosition, &mapLabels, &wifiOn, &tileFetch, &ntpSync, &smartCharge, &autoSaver,
+                  &autoUpdateCheck, &betaUpdates, &wheelUnlock, &hideHashBytes, &squatchQuiet}) {
+    uint8_t v; memcpy(&v, b, 1);
+    if (v > 1) *b = true;                      // as a bool, 2 is neither
+  }
+  const UiSettings d;
+  brightness = constrain(brightness, 1, 16);
+  dimSecs = constrain(dimSecs, 5, 600);
+  sleepSecs = constrain(sleepSecs, 10, 1800);
+  volume = min<uint8_t>(volume, 100);
+  if (tzMinutes < -720 || tzMinutes > 840) tzMinutes = 0;
+  if (vibeMode >= Haptic::CONFIG_COUNT) vibeMode = d.vibeMode;
+  if (dndStart > 23) dndStart = d.dndStart;
+  if (dndEnd > 23) dndEnd = d.dndEnd;
+  if (autoAdvertHours > 48) autoAdvertHours = 0;
+  if (!(fabsf(mapLat) <= 85) || !(fabsf(mapLon) <= 180)) { mapLat = d.mapLat; mapLon = d.mapLon; }   // written this way round for "not a number"
+  if (saverPct < 5 || saverPct > 50) saverPct = d.saverPct;
+  if (tileSource > 2) tileSource = 0;
+  if (unplugPos >= UNPLUG_N) unplugPos = 0;
+  for (uint16_t& m : unplugMin) if (m > 1440) m = 0;
+  for (auto& q : quick) q[sizeof(q) - 1] = 0;
+  tileUrl[sizeof(tileUrl) - 1] = 0;
 }
 
 // One blob: forty keys would be forty flash writes every time a toggle moves.

@@ -215,6 +215,7 @@ private:
 
   DataStore& _ds;
   uint32_t _contactsGen = 1;
+  int _contactsHad = 0;                    // how many at the last tick()
 
   static constexpr uint8_t PENDING_MAX = 8;
   PendingDM _pending[PENDING_MAX];

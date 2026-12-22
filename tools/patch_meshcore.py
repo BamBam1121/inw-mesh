@@ -756,6 +756,14 @@ def patch_mymesh(src):
         "  { const uint32_t inw_t0 = getRTCClock()->getCurrentTime();   // INW: forward only\n"
         "    bootstrapRTCfromContacts();\n"
         "    if (inw_t0 > 1735689600UL && getRTCClock()->getCurrentTime() < inw_t0) getRTCClock()->setCurrentTime(inw_t0); }\n")
+    # An answer as long as a packet carries (172 bytes past its tag) is up to 4 more than the
+    # frame it is handed to the phone in: they went over whatever stands behind it in memory
+    # (sim/rx_test.cpp).
+    old = ("    memcpy(&out_frame[i], &data[4], len - 4);\n"
+           "    i += (len - 4);\n")
+    if src.count(old) != 3:
+        raise SystemExit("patch_meshcore.py: MyMesh.cpp answers for the phone changed upstream, patch did not apply")
+    src = src.replace(old, "    { const int inw_n = min((int)len - 4, MAX_FRAME_SIZE - i); memcpy(&out_frame[i], &data[4], inw_n); i += inw_n; }   // INW: no more than fits\n")
     old = '#include "MyMesh.h"\n'
     if not src.startswith(old):
         raise SystemExit("patch_meshcore.py: MyMesh.cpp includes changed upstream, patch did not apply")
@@ -906,6 +914,15 @@ def patch_mesh(src):
     once("          is_ok = id.verify(signature, message, msg_len);\n",
          "          if (inwVerifyLater(pkt, id, signature, message, msg_len)) return ACTION_MANUAL_HOLD;   // on in Mesh::loop()\n"
          "          is_ok = id.verify(signature, message, msg_len);\n")
+    # A TRACE without its nine bytes of beginning (anyone can send one): the rest of it came out
+    # as 247 bytes, and hashes were read from past the packet's end.
+    once("    if (pkt->path_len < MAX_PATH_SIZE) {\n      uint8_t i = 0;\n      uint32_t trace_tag;\n",
+         "    if (pkt->path_len < MAX_PATH_SIZE && pkt->payload_len >= 9) {   // INW\n      uint8_t i = 0;\n      uint32_t trace_tag;\n")
+    # A path said to be longer than the packet it came in: what is left of the packet came out
+    # below nothing, as some 200 bytes, and was read and copied from past its end (sim/rx_test.cpp).
+    once("                uint8_t* path = &data[k]; k += hash_size*hash_count;\n",
+         "                uint8_t* path = &data[k]; k += hash_size*hash_count;\n"
+         "                if (k >= len) break;   // INW\n")
     # What the ADVERT case and Dispatcher::processRecvPacket do next, once the check is back.
     once("void Mesh::loop() {\n  Dispatcher::loop();\n",
          "void Mesh::loop() {\n  Dispatcher::loop();\n"

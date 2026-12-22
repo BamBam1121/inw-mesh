@@ -132,6 +132,7 @@ static void load() {
   if (p.getBytesLength("nets") == sizeof(s_saved)) p.getBytes("nets", s_saved, sizeof(s_saved));
   else s_count = 0;
   p.end();
+  for (auto& n : s_saved) n.ssid[sizeof(n.ssid) - 1] = n.pass[sizeof(n.pass) - 1] = 0;   // whatever was read has an end
 }
 
 static void store() {
