@@ -398,7 +398,7 @@ static size_t copyFileImpl(fs::FS& from, const char* src, fs::FS& to, const char
   int n;
   bool stopped = false;
   while ((n = in.read(buf, sizeof(buf))) > 0) {
-    if (s_autoBackup && inwInputPending()) { stopped = true; s_autoStopped = true; break; }   // a press: let the screen wake
+    if (s_autoBackup && (s_autoStopped || inwInputPending())) { stopped = s_autoStopped = true; break; }   // a press: let the screen wake
     if (out.write(buf, n) != (size_t)n) { total = 0; failed = true; break; }
     total += n;
     if (s_progress && size) inwProgress(s_progress, total, size);
@@ -754,24 +754,28 @@ void keepEssentials() {
 // takes it as done, so what changed stayed in memory only until the next change. Said in
 // the log, and tried again after 3 minutes.
 static uint8_t s_failed = 0;             // 1 contacts, 2 channels, 4 settings
-static uint8_t s_failCount = 0;
-static bool s_failTell = false;
+static uint8_t s_fails[3] = {0};         // failures in a row, a file at a time: small files still fit where contacts don't
+static uint8_t s_failTell = 0;           // the ones to say out loud, same bits
 static uint32_t s_saveFailedAt = 0;
+static int savedFile(const char* path) {
+  return !strcmp(path, "/contacts3") ? 0 : !strcmp(path, "/channels2") ? 1 : !strcmp(path, "/prefs.json") ? 2 : -1;
+}
 void inwStoreFailed(const char* path) {
   logs.add(LOG_WARN, "not saved: %s, trying again", path);
-  const uint8_t bit = !strcmp(path, "/contacts3") ? 1 : !strcmp(path, "/channels2") ? 2 : !strcmp(path, "/prefs.json") ? 4 : 0;
-  if (!bit) return;
-  s_failed |= bit;
+  const int f = savedFile(path);
+  if (f < 0) return;
+  s_failed |= 1 << f;
   s_saveFailedAt = millis();
   // Once is tried again without a word. Twice, and whoever carries it should know: a pager
   // went on for days with its contacts not being saved, and only the log said so.
-  if (s_failCount < 255) s_failCount++;
-  if (s_failCount >= 2) s_failTell = true;
+  if (s_fails[f] < 255) s_fails[f]++;
+  if (s_fails[f] >= 2) s_failTell |= 1 << f;
 }
 static void retryFailedSaves() {
   if (s_failTell && app::animationsOk()) {     // the screen is on
-    s_failTell = false;
-    nav.toast(s_failed & 1 ? "contacts could not be saved: storage is full" : s_failed & 2 ? "channels could not be saved: storage is full"
+    const uint8_t f = s_failTell;
+    s_failTell = 0;
+    nav.toast(f & 1 ? "contacts could not be saved: storage is full" : f & 2 ? "channels could not be saved: storage is full"
                                                                             : "settings could not be saved: storage is full", 6000);
   }
   if (!s_failed || !g_node || millis() - s_saveFailedAt < 180000) return;
@@ -921,6 +925,8 @@ void importBeforeNode(char* report, size_t cap) {
   long szContacts = -1, szChannels = -1, szPrefs = -1, szHist = -1, szId = -1;
   bool leftovers = false, uiWins = false;
   const uint32_t t0 = millis();
+  char sideTmp[4][40];
+  int nSide = 0;
   if (!s_scanned) storeScan();                 // wipePending() has usually just done it
   for (const auto& f : s_listed) {
     const char* p = f.name;
@@ -932,8 +938,28 @@ void importBeforeNode(char* report, size_t cap) {
     else if (!strcmp(p, "/hist.log")) szHist = sz;
     else if (!strcmp(p, "/identity/_main.id")) szId = sz;
     else if (!strcmp(p, "/ui.win")) uiWins = true;
-    else if (strstr(p, ".tmp")) leftovers = true;
+    else if (strstr(p, ".tmp")) {
+      // A history side file (read marks, routes, regions) left half-swapped by the
+      // background writer is not damage: it used to force the full restore check on
+      // EVERY boot (~4 s on a T-Deck with 2000 contacts, 2026-12-03). Settle it here:
+      // the old copy still there = the new one never landed, drop it; old copy gone =
+      // the writer had finished it and only the rename was missed, swap it in.
+      // These files are only written after history.begin(), so nothing is mid-write.
+      const bool side = !strncmp(p, "/hist_", 6) || !strcmp(p, "/regions.bin.tmp") || !strcmp(p, "/chregion.bin.tmp");
+      if (side && nSide < 4) strlcpy(sideTmp[nSide++], p, sizeof(sideTmp[0]));
+      else leftovers = true;
+    }
   }
+  for (int i = 0; i < nSide; i++) {
+    char base[40];
+    strlcpy(base, sideTmp[i], sizeof(base));
+    char* dot = strstr(base, ".tmp");
+    if (dot) *dot = 0;
+    const bool settled = SPIFFS.exists(base) ? SPIFFS.remove(sideTmp[i]) : SPIFFS.rename(sideTmp[i], base);
+    Serial.printf("[store] leftover %s %s\n", sideTmp[i], settled ? "settled" : "would not settle");
+    if (!settled) leftovers = true;
+  }
+  if (nSide) storeScan();                      // those have moved: the listing again
   // Only now, not right after load(): with NVS stuck on older settings (/ui.win) the copy
   // on flash is the good one, and writing NVS's over it lost the change (GitHub #17).
   if (uiWins && ui_settings.adoptMirror()) logs.add(LOG_WARN, "settings: nvs is stuck, flash copy used");
@@ -1276,7 +1302,8 @@ void storeReport() {
 // the store: coming back restored the channels as they were at that start.
 void inwStoreSaved(const char* path, size_t bytes) {
   if (!strcmp(path, "/channels2") || !strcmp(path, "/prefs.json") || !strncmp(path, "/identity/", 10)) s_keepDue = true;
-  s_failCount = 0;
+  const int f = savedFile(path);
+  if (f >= 0) { s_fails[f] = 0; s_failTell &= ~(1 << f); s_failed &= ~(1 << f); }   // nothing left to say, or to try again
   if (strcmp(path, "/contacts3") != 0) return;
   static long last = -1;
   const long n = (long)(bytes / CONTACT_REC);
@@ -1360,11 +1387,11 @@ const char* sdBackupNow(bool force) {
   s_progress = nullptr;
   inwProgress(nullptr, 0, 0);
   if (!sd) return "flash copy done, no sd card";
+  if (s_autoStopped) return "stopped";        // not done: it runs again within the hour
   // Not written down as a backup: "last sd backup" stays at the last good one, and the
   // automatic one tries again in an hour.
   if (s_copyFailed || !sdMounted()) return "backup failed - sd card full?";
   if (freshMark("card") == 1) setFreshMark("card", 2);
-  if (s_autoStopped) return "stopped";        // not done: it runs again within the hour
   ui_settings.lastSdBackup = rtc_clock.getCurrentTime();
   ui_settings.save();
   static char msg[32];

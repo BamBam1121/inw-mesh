@@ -574,7 +574,10 @@ static void bluetoothMenu() {
 class WifiScanView : public View {
 public:
   WifiScanView() { wifi::startScan(); }
-  void tick() override { if (millis() - _last > 500) { _last = millis(); dirty = true; } }
+  void tick() override {                         // a list that is in doesn't change by itself
+    const int now = wifi::scanDone() ? wifi::scanCount() : -1;
+    if (now != _shown) { _shown = now; dirty = true; }
+  }
   void rotate(int d) override { const int n = wifi::scanCount(); if (n) { _f = ((_f + d) % n + n) % n; dirty = true; } }
   void key(char c) override { if (c == 'r') { wifi::startScan(); _f = 0; } else if (c == '\n') press(); }
   void press() override {
@@ -603,20 +606,18 @@ public:
       const bool on = i == _f;
       const uint16_t bg = on ? t.focus : t.bg;
       if (on) { g.fillRect(0, y, L::W, L::ROW_H, bg); g.fillRect(0, y, 3, L::ROW_H, t.green); }
-      char nm[40];
-      sanitize(wifi::scanSsid(i), nm, sizeof(nm));
-      g.setTextColor(on ? t.green : t.white, bg);
-      g.drawString(nm[0] ? nm : "(hidden)", 12, y + 2);
       char r[24];
       snprintf(r, sizeof(r), "%s %d dBm", wifi::scanOpen(i) ? "open" : wifi::scanEnterprise(i) ? "login" : "", wifi::scanRssi(i));
+      const char* nm = wifi::scanSsid(i);
+      g.setTextColor(on ? t.green : t.white, bg);
+      drawUtf8(g, *nm ? nm : "(hidden)", 12, y + 2, L::W - 34 - g.textWidth(r));
       g.setTextColor(t.dim, bg);
       g.drawString(r, L::W - 12 - g.textWidth(r), y + 2);
     }
     drawScrollbar(g, n, _top, visible, L::BODY_Y, L::H - L::BODY_Y);
   }
 private:
-  int _f = 0, _top = 0;
-  uint32_t _last = 0;
+  int _f = 0, _top = 0, _shown = -2;
 };
 
 static void wifiMenu() {
@@ -624,7 +625,7 @@ static void wifiMenu() {
   m->rebuild = [](MenuView& v) {
     v.toggle("wi-fi", [] { return wifi::enabled(); }, [] {
       if (saverBlocks()) return;
-      ui_settings.wifiOn = !wifi::enabled(); wifi::setEnabled(ui_settings.wifiOn); markUiDirty(); nav.statusChanged(); });
+      ui_settings.wifiOn = !wifi::enabled(); wifi::setEnabled(ui_settings.wifiOn, true); markUiDirty(); nav.statusChanged(); });
     v.info("status", []() -> String { return String(wifi::statusText()); });
     v.action("scan + join a network", [] { nav.push(new WifiScanView()); });
     if (wifi::savedCount()) v.header("saved networks");

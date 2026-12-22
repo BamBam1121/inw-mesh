@@ -22,6 +22,8 @@
 extern LogStore logs;
 void inwProgress(const char* what, uint32_t done, uint32_t total);   // main.cpp
 
+bool reportPosting();   // bugreport.cpp: a problem report is out on the network (the two take turns)
+
 namespace ota {
 
 // Each board has its own folder; the pager's is the original, top-level one.
@@ -400,6 +402,9 @@ void tick() {
 
   if (s_chk == 1) return;
   if (!s_chk) {
+    // One job on the network at a time: each takes a stack and about 40 kB of internal
+    // RAM for its secure connection, and there are only about 85 kB to go round.
+    if (reportPosting()) return;
     if (checked && !(autoOn && millis() - lastCheck > 6UL * 3600UL * 1000UL)) return;
     // Short of memory the check runs here and blocks. Mid-scroll that is felt as a stutter,
     // so wait for a gap in what the person is doing - it can wait.
