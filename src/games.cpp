@@ -1,6 +1,7 @@
 // Games (Tools > games). Nothing here touches the mesh: messages still arrive, sound and
 // show their banner while one is open. A game stops by itself when the screen dims or
-// another page covers it, and goes on at the next key.
+// another page covers it, and goes on at the next key. Left in the middle it is kept, over a
+// restart too, and is there paused the next time.
 //   T-Deck  tap or swipe, or the trackball      M9  arrows and Enter
 //   pager   the wheel and its press, or w a s d
 #include <Preferences.h>
@@ -21,6 +22,12 @@
 #define GAME_WHEEL true                 // the pager: one wheel, no ball or arrows
 #endif
 
+#if defined(BOARD_KEYS_ONLY) && BOARD_KEYS_ONLY
+#define GAME_KEYS true
+#else
+#define GAME_KEYS false
+#endif
+
 namespace {
 
 uint32_t bestOf(const char* k) {
@@ -36,6 +43,18 @@ void keepBest(const char* k, uint32_t v) {
   p.putUInt(k, v);
   p.end();
 }
+// A game left in the middle, under its key and ".g". A flash that already holds the same is not
+// written again.
+constexpr size_t SAVE_MAX = 1400;
+constexpr uint8_t SAVE_VER = 1;
+struct SaveHead { uint8_t ver, spare[3]; uint32_t score; };
+String saveKey(const char* k) { return String(k) + ".g"; }
+void dropSave(const char* k) {
+  Preferences p;
+  if (!p.begin("inw-games", false)) return;
+  if (p.isKey(saveKey(k).c_str())) p.remove(saveKey(k).c_str());
+  p.end();
+}
 int rnd(int n) { return (int)(esp_random() % (uint32_t)n); }
 
 constexpr int TOP = L::BODY_Y, W = L::W, H = L::H;
@@ -43,7 +62,7 @@ constexpr int TOP = L::BODY_Y, W = L::W, H = L::H;
 class GameView : public View {
 public:
   GameView(const char* title, const char* key, const char* how) : _title(title), _key(key), _how(how), _best(bestOf(key)) {}
-  ~GameView() override { finish(); }
+  ~GameView() override { finish(); }                 // each game has keep() in its own, while it is still whole
   bool wantsAllKeys() override { return true; }
   bool flows() override { return false; }            // the game has the screen, and the time
 #if BOARD_HAS_TOUCH
@@ -55,10 +74,10 @@ public:
     if (dt < 33) return;                            // no faster than the screen is sent
     _last = now;
     if (_state != PLAY) return;
-    if (dimmer.asleep() || dimmer.dimmed()) { _state = PAUSED; dirty = true; return; }
+    if (dimmer.asleep() || dimmer.dimmed()) { _state = PAUSED; keep(); dirty = true; return; }
     if (step(min<uint32_t>(dt, 100))) dirty = true;
   }
-  void resume() override { if (_state == PLAY) _state = PAUSED; dirty = true; }
+  void resume() override { if (_state == PLAY) { _state = PAUSED; keep(); } dirty = true; }
   void draw(Canvas& g) override {
     char s[32];
     snprintf(s, sizeof(s), "%lu   best %lu", (unsigned long)_score, (unsigned long)max(_best, _score));
@@ -75,7 +94,12 @@ public:
     g.drawString(_state == READY ? _title : _state == PAUSED ? "Paused" : _record ? "New best!" : "Game over", W / 2, y + 8);
     g.setFont(&fonts::Font2);
     g.setTextColor(t.txt, t.panel);
-    g.drawString(_state == READY ? _how : AGAIN, W / 2, y + 38);
+    if (_state == PAUSED) {                         // go on, or start again
+      g.drawString(GAME_TOUCH ? "go on" : ON, W / 2 - w / 4, y + 38);
+      g.setTextColor(t.dim, t.panel);
+      g.drawString(GAME_TOUCH ? "new game" : "n: new game", W / 2 + w / 4, y + 38);
+      g.drawFastVLine(W / 2, y + 38, 14, t.line);
+    } else g.drawString(_state == READY ? _how : AGAIN, W / 2, y + 38);
     g.setTextDatum(textdatum_t::top_left);
   }
 
@@ -84,6 +108,44 @@ protected:
   virtual void restart() = 0;
   virtual bool step(uint32_t ms) = 0;               // true: something moved
   virtual void paint(Canvas& g) = 0;
+  // What the game is made of, to be kept and taken back. load() says no to what can't be.
+  virtual size_t save(uint8_t* out) = 0;
+  virtual bool load(const uint8_t* in, size_t n) = 0;
+  void keep() {
+    if (_state != PLAY && _state != PAUSED) return;
+    uint8_t* b = (uint8_t*)malloc(sizeof(SaveHead) + SAVE_MAX);
+    if (!b) return;
+    const SaveHead h = {SAVE_VER, {0, 0, 0}, _score};
+    memcpy(b, &h, sizeof(h));
+    const size_t n = sizeof(h) + save(b + sizeof(h));
+    Preferences p;
+    if (p.begin("inw-games", false)) { p.putBytes(saveKey(_key).c_str(), b, n); p.end(); }
+    free(b);
+  }
+  void takeUp() {                                    // from each game's constructor, once it is whole
+    Preferences p;
+    if (!p.begin("inw-games", true)) return;
+    const String k = saveKey(_key);
+    const size_t n = p.isKey(k.c_str()) ? p.getBytesLength(k.c_str()) : 0;
+    uint8_t* b = n > sizeof(SaveHead) && n <= sizeof(SaveHead) + SAVE_MAX ? (uint8_t*)malloc(n) : nullptr;
+    if (b && p.getBytes(k.c_str(), b, n) == n) {
+      SaveHead h;
+      memcpy(&h, b, sizeof(h));
+      if (h.ver == SAVE_VER && load(b + sizeof(h), n - sizeof(h))) { _score = h.score; _state = PAUSED; }
+      else restart();
+    }
+    free(b);
+    p.end();
+  }
+  bool startOver() { _state = READY; return go(); }
+  // Paused: N, or a tap on the box's right half, starts a new game.
+  bool newKey(char c) { return _state == PAUSED && (c | 0x20) == 'n' && startOver(); }
+#if BOARD_HAS_TOUCH
+  bool newTap(const TouchEvent& e) {
+    const int h = 62, y = TOP + (H - TOP - h) / 2;
+    return _state == PAUSED && e.x > W / 2 && e.x < W - 30 && e.y >= y && e.y < y + h && startOver();
+  }
+#endif
   // An input: starts, or goes on, when it isn't running, and is then used up.
   bool go() {
     if (_state == PLAY) return false;
@@ -92,7 +154,7 @@ protected:
     _state = PLAY; _last = millis(); dirty = true;
     return true;
   }
-  void over() { _state = OVER; _endedAt = millis(); _record = _score > _best; finish(); dirty = true; }
+  void over() { _state = OVER; _endedAt = millis(); _record = _score > _best; finish(); dropSave(_key); dirty = true; }
   bool playing() const { return _state == PLAY; }
   static int dirOf(char c) {                        // 0 up, 1 right, 2 down, 3 left
     switch (c | 0x20) { case 'w': return 0; case 'd': return 1; case 's': return 2; case 'a': return 3; }
@@ -102,6 +164,7 @@ protected:
 
 private:
   static constexpr const char* AGAIN = GAME_TOUCH ? "tap to play" : "press to play";
+  static constexpr const char* ON = GAME_KEYS ? "enter: go on" : "press: go on";
   void finish() { if (_score > _best) { _best = _score; keepBest(_key, _best); } }
   const char *_title, *_key, *_how;
   uint32_t _best, _last = 0, _endedAt = 0;
@@ -112,13 +175,15 @@ private:
 // ---- Sasquatch Run: he runs, you jump him over logs and rocks --------------------------
 class RunGame : public GameView {
 public:
-  RunGame() : GameView("Sasquatch Run", "run", HOW) { restart(); }
+  RunGame() : GameView("Sasquatch Run", "run", HOW) { restart(); takeUp(); }
+  ~RunGame() override { keep(); }
   void press() override { jump(); }
   void rotate(int d) override { if (d) jump(); }
-  void key(char c) override { jump(); }
+  void key(char c) override { if (!newKey(c)) jump(); }
 #if BOARD_HAS_TOUCH
   bool touch(const TouchEvent& e) override {
     if (e.type != TouchEvent::Down || e.y < TOP) return false;
+    if (newTap(e)) return true;
     jump();
     return true;
   }
@@ -173,6 +238,22 @@ protected:
   }
 
 private:
+  struct Kept { float y, v, dist, phase, next; struct { float x; int16_t w, h, rock; } o[4]; };
+  size_t save(uint8_t* out) override {
+    Kept k = {_y, _v, _dist, _phase, _next, {}};
+    for (int i = 0; i < 4; i++) k.o[i] = {_o[i].x, (int16_t)_o[i].w, (int16_t)_o[i].h, (int16_t)_o[i].rock};
+    memcpy(out, &k, sizeof(k));
+    return sizeof(k);
+  }
+  bool load(const uint8_t* in, size_t n) override {
+    Kept k;
+    if (n != sizeof(k)) return false;
+    memcpy(&k, in, n);
+    if (!(k.dist >= 0 && k.dist < 1e7f && k.y >= 0 && k.y < H && fabsf(k.v) < 2000 && k.next > -W && k.next < 4 * W)) return false;
+    _y = k.y; _v = k.v; _dist = k.dist; _phase = k.phase; _next = k.next;
+    for (int i = 0; i < 4; i++) { _o[i].x = k.o[i].x; _o[i].w = constrain(k.o[i].w, 0, 60); _o[i].h = constrain(k.o[i].h, 0, 40); _o[i].rock = k.o[i].rock; }
+    return true;
+  }
   void jump() { if (go()) return; if (_y <= 0) _v = 345; }
   struct Thing { float x; int w = 0, h = 0; bool rock = false; } _o[4];
   float _y = 0, _v = 0, _dist = 0, _phase = 0, _next = 0;
@@ -181,18 +262,19 @@ private:
 // ---- Snake -----------------------------------------------------------------------------
 class SnakeGame : public GameView {
 public:
-  SnakeGame() : GameView("Snake", "snake", HOW) { restart(); }
+  SnakeGame() : GameView("Snake", "snake", HOW) { restart(); takeUp(); }
+  ~SnakeGame() override { keep(); }
   void press() override { go(); }
   void rotate(int d) override { if (!go() && d) turn((_want + (d > 0 ? 1 : 3)) & 3); }   // a wheel steers left and right
   bool roll(int dx, int dy) {
     if (!go()) turn(abs(dx) > abs(dy) ? (dx > 0 ? 1 : 3) : (dy > 0 ? 2 : 0));
     return true;
   }
-  void key(char c) override { if (go()) return; const int d = dirOf(c); if (d >= 0) turn(d); }
+  void key(char c) override { if (newKey(c) || go()) return; const int d = dirOf(c); if (d >= 0) turn(d); }
 #if BOARD_HAS_TOUCH
   bool touch(const TouchEvent& e) override {
     if (e.y < TOP && e.type != TouchEvent::Drag) return false;
-    if (e.type == TouchEvent::Tap) { go(); return true; }
+    if (e.type == TouchEvent::Tap) { if (!newTap(e)) go(); return true; }
     if (e.type == TouchEvent::Down) { _ax = _ay = 0; return true; }
     if (e.type != TouchEvent::Drag || !playing()) return true;
     _ax += e.dx; _ay += e.dy;                       // turns as soon as the finger has gone far enough, not when it lifts
@@ -243,6 +325,31 @@ protected:
   }
 
 private:
+  // The board's size, which way, the food, and every square of him from the head back.
+  size_t save(uint8_t* out) override {
+    uint16_t* o = (uint16_t*)out;
+    *o++ = NX; *o++ = NY; *o++ = _dir; *o++ = _food; *o++ = _len;
+    for (int i = 0; i < _len; i++) *o++ = _b[(_head + N - i) % N];
+    return (uint8_t*)o - out;
+  }
+  bool load(const uint8_t* in, size_t n) override {
+    uint16_t h[5];
+    if (n < sizeof(h)) return false;
+    memcpy(h, in, sizeof(h));
+    const int len = h[4];
+    if (h[0] != NX || h[1] != NY || h[2] > 3 || h[3] >= N || len < 1 || len >= N || n != sizeof(h) + 2 * (size_t)len) return false;
+    memset(_on, 0, sizeof(_on));
+    for (int i = 0; i < len; i++) {
+      uint16_t c;
+      memcpy(&c, in + sizeof(h) + 2 * i, 2);
+      if (c >= N || _on[c]) return false;
+      _b[len - 1 - i] = c; _on[c] = true;
+    }
+    if (_on[h[3]]) return false;
+    _len = len; _head = len - 1; _dir = _want = h[2]; _food = h[3]; _since = 0;
+    return true;
+  }
+  static_assert(10 + 2 * N <= SAVE_MAX, "a full board must fit");
   void turn(int d) { if (((d + 2) & 3) != _dir) _want = d; }     // never straight back on itself
   void feed() { do _food = rnd(N); while (_on[_food]); }
   uint16_t _b[N];
@@ -254,15 +361,16 @@ private:
 // ---- 2048 ------------------------------------------------------------------------------
 class G2048 : public GameView {
 public:
-  G2048() : GameView("2048", "2048", HOW) { restart(); }
+  G2048() : GameView("2048", "2048", HOW) { restart(); takeUp(); }
+  ~G2048() override { keep(); }
   void press() override { if (!go() && GAME_WHEEL) slide(_pick); }
   void rotate(int d) override { if (!go() && d) { _pick = (_pick + (d > 0 ? 1 : 3)) & 3; dirty = true; } }   // a wheel picks a way, a press slides
   bool roll(int dx, int dy) { if (!go()) slide(abs(dx) > abs(dy) ? (dx > 0 ? 1 : 3) : (dy > 0 ? 2 : 0)); return true; }
-  void key(char c) override { if (go()) return; const int d = dirOf(c); if (d >= 0) slide(d); }
+  void key(char c) override { if (newKey(c) || go()) return; const int d = dirOf(c); if (d >= 0) slide(d); }
 #if BOARD_HAS_TOUCH
   bool touch(const TouchEvent& e) override {
     if (e.y < TOP && e.type != TouchEvent::Drag) return false;
-    if (e.type == TouchEvent::Tap) { go(); return true; }
+    if (e.type == TouchEvent::Tap) { if (!newTap(e)) go(); return true; }
     if (e.type == TouchEvent::Down) { _ax = _ay = 0; _slid = false; return true; }
     if (e.type != TouchEvent::Drag || !playing() || _slid) return true;
     _ax += e.dx; _ay += e.dy;
@@ -306,6 +414,15 @@ protected:
   }
 
 private:
+  size_t save(uint8_t* out) override { memcpy(out, _c, 16); return 16; }
+  bool load(const uint8_t* in, size_t n) override {
+    if (n != 16) return false;
+    int any = 0;
+    for (int i = 0; i < 16; i++) { if (in[i] > 17) return false; any += in[i] != 0; }
+    if (any < 2) return false;
+    memcpy(_c, in, 16);
+    return true;
+  }
   void drop() {
     int n = 0;
     for (uint8_t v : _c) n += !v;
