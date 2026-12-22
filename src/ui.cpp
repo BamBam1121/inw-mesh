@@ -629,6 +629,18 @@ void Nav::sendRows(int y0, int y1) {
   if (!_sentFlows) _d->pushImage(0, y0, L::W, y1 - y0, (lgfx::swap565_t*)_canvas.getBuffer() + y0 * L::W);
   else for (int r = y0; r < y1; r += flow::BAND) sendBand(r, min(flow::BAND, y1 - r), 0);
 }
+// A narrow place of it. Gathered in the fast memory first: from the slow one each of its rows
+// went out by itself.
+void Nav::sendPart(const View::Part& p) {
+  if (!_band || _sentFlows) { sendRows(p.y0, p.y1); return; }
+  const int w = p.x1 - p.x0, fit = L::W * flow::BAND / w;
+  for (int y = p.y0; y < p.y1; y += fit) {
+    const int rows = min(fit, p.y1 - y);
+    uint16_t* b = _band + (_bandI ^= 1) * L::W * flow::BAND;
+    for (int r = 0; r < rows; r++) memcpy(b + r * w, (const uint16_t*)_canvas.getBuffer() + (y + r) * L::W + p.x0, w * 2);
+    _d->pushImageDMA(p.x0, y, w, rows, (lgfx::swap565_t*)b);     // waits for the one before
+  }
+}
 // The bar at the top, in the canvas.
 void Nav::drawBar() {
   if (top()->isLock()) return;
@@ -640,21 +652,29 @@ void Nav::drawBar() {
 bool Nav::slideTick(bool bar) {
   View* v = top();
   int y[4];
+  View::Part p[View::PARTS];
   if (bar) _statusDirty = false;
   const uint8_t ovl = _ovlMoved;
   _ovlMoved = 0;
   if (!_whole || (ovl && (v->customRender() || _sentFlows != (_band && v->flows() && flow::wanted())))) {
-    if (!v->slideRows(y) && !ovl) return false;  // no picture of it to draw over
+    if (!v->slideRows(y) && !v->parts(p) && !ovl) return false;  // no picture of it to draw over
     invalidate();
     return true;
   }
   const uint32_t us = micros();
   int n = v->slideRows(y);
+  const int m = n ? 0 : v->parts(p);
   if (v->dirty) { invalidate(); return false; }  // it wants a whole one after all
-  if (!n && !ovl && !bar) return false;
+  if (!n && !m && !ovl && !bar) return false;
   const bool lies = _kept[0] || _kept[1] || ovl;
   if (lies) liftOverlays();
   if (n) n = drawSlide(n, y);
+  for (int i = 0; i < m; i++) {
+    _canvas.setClipRect(p[i].x0, p[i].y0, p[i].x1 - p[i].x0, p[i].y1 - p[i].y0);
+    _canvas.fillRect(p[i].x0, p[i].y0, p[i].x1 - p[i].x0, p[i].y1 - p[i].y0, _t->bg);
+    v->draw(_canvas);
+    _canvas.clearClipRect();
+  }
   if (bar) {
     ClipIn clip(_canvas, 0, 0, L::W, L::STATUS_H);
     _canvas.fillRect(0, 0, L::W, L::STATUS_H, _t->bg);
@@ -664,6 +684,7 @@ bool Nav::slideTick(bool bar) {
   _d->startWrite();
   if (bar && !(ovl & 1)) sendRows(0, L::STATUS_H);
   for (int i = 0; i < n; i++) sendRows(y[i * 2], y[i * 2 + 1]);
+  for (int i = 0; i < m; i++) sendPart(p[i]);
   for (int i = 0; i < 2; i++) if (ovl >> i & 1) sendRows(OVL_Y0[i], OVL_Y1[i]);
   _d->endWrite();
   slideN++; slideUs += micros() - us;
@@ -796,6 +817,13 @@ void Nav::compose(bool overlays) {
   if (!v->isLock()) drawStatusBar(_canvas, *_t);
   v->draw(_canvas);
   if (overlays) drawOverlays(_canvas);
+}
+
+// For what plays with the picture on the panel itself (the screen going off or coming on):
+// plain, the background jumped to its flat colour as it began.
+Canvas& Nav::asShown() {
+  if (top() && top()->flows() && flow::wanted()) flow::bake((uint16_t*)_canvas.getBuffer(), L::W, L::H);
+  return canvas();
 }
 
 // The notices over the finished picture, the rows they can reach kept as they are without them.

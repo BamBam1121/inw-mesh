@@ -78,6 +78,11 @@ public:
   // go from y0..y1 by dy within it, and what slideRows gave is drawn over that. Asked after it.
   struct Shift { int y0 = 0, y1 = 0, dy = 0; };
   virtual Shift shifted() { return Shift(); }
+  // ...or places that are narrow as well (a game: one boulder in its shaft), none over another.
+  // draw() is asked for each, clipped to it. Only for a view without the flowing colours.
+  struct Part { int16_t x0, y0, x1, y1; };
+  static constexpr int PARTS = 4;
+  virtual int parts(Part (&p)[PARTS]) { return 0; }
   virtual bool wantsAllKeys() { return false; }  // don't treat letters as shortcuts
   bool dirty = true;
 };
@@ -113,6 +118,7 @@ public:
   void compose(bool overlays = true);
 
   Canvas& canvas() { _whole = false; return _canvas; }    // whoever asks may draw on it: no longer the last picture
+  Canvas& asShown();                             // the same, once, with the colours behind it (flow.h) as the panel has them
   Canvas& ruler() { return _canvas; }            // to measure text with, and nothing else
   int slideCanvas(int (&y)[4]);                  // the top view's slideRows(), drawn into the canvas
   uint32_t slideN = 0, slideUs = 0;              // pictures of only the moving rows, and the time they took
@@ -147,6 +153,7 @@ private:
   bool _barPops = false;                         // its count of new messages is on its way
   int drawSlide(int n, int (&y)[4]);
   void sendRows(int y0, int y1);
+  void sendPart(const View::Part& p);
   bool _whole = false;                           // the canvas holds the last picture sent (and what was under a notice is kept)
   // The banner (0) and the toast (1): the rows each can reach, and those rows as they are
   // without it. So one that comes, moves or goes is only its own rows sent again.

@@ -78,6 +78,41 @@ inline uint16_t mix(uint16_t a, uint16_t b, float f) {
 
 inline float lerp(float a, float b, float f) { return a + (b - a) * f; }
 
+// A limb: LovyanGFX's drawWedgeLine to the pixel, but it stays in what is being drawn. That
+// one sets a clip of its own and leaves none, so where only part of a page was drawn (a
+// game) his limbs went over the rest of him a second time.
+inline void wedge(lgfx::LovyanGFX& d, int ax, int ay, int bx, int by, float ar, float br, uint16_t c) {
+    if (ar < 0 || br < 0) return;
+    int32_t x0, y0, x1, y1;
+    d.getClipRect(&x0, &y0, &x1, &y1);
+    x1 = min<int32_t>(x0 + x1 - 1, (int32_t)ceilf(fmaxf(ax + ar, bx + br)));
+    y1 = min<int32_t>(y0 + y1 - 1, (int32_t)ceilf(fmaxf(ay + ar, by + br)));
+    x0 = max<int32_t>(x0, (int32_t)floorf(fminf(ax - ar, bx - br)));
+    y0 = max<int32_t>(y0, (int32_t)floorf(fminf(ay - ar, by - br)));
+    if (x0 > x1 || y0 > y1) return;
+    const float bax = ax == bx && ay == by ? 0.01f : (float)(bx - ax), bay = (float)(by - ay), len = bax * bax + bay * bay, thin = ar - br;
+    const uint32_t full = lgfx::convert_to_rgb888(c);
+    const int from = ax - ar > bx - br ? by : ay;         // its leftmost end: up and down from there the left edge only goes right
+    d.startWrite();
+    for (int dir = 1; dir >= -1; dir -= 2) {
+        int xs = x0;
+        for (int y = dir > 0 ? max<int>(from, y0) : min<int>(from - 1, y1); dir > 0 ? y <= y1 : y >= y0; y += dir) {
+            bool in = false;
+            for (int x = xs; x <= x1; x++) {
+                const float px = (float)(x - ax), py = (float)(y - ay);
+                const float h = fminf(1.0f, fmaxf(0.0f, (px * bax + py * bay) / len)), dx = px - bax * h, dy = py - bay * h;
+                const float a = ar + 0.5f - (sqrtf(dx * dx + dy * dy) + h * thin);
+                if (a <= 1 / 32.0f) { if (in) break; continue; }
+                if (!in) { in = true; xs = x; }
+                if (a > 31 / 32.0f) d.drawPixel(x, y, c);
+                else d.fillRectAlpha(x, y, 1, 1, (uint8_t)(a * 255), full);
+            }
+        }
+    }
+    d.endWrite();
+}
+inline void wide(lgfx::LovyanGFX& d, int x0, int y0, int x1, int y1, float r, uint16_t c) { wedge(d, x0, y0, x1, y1, r, r, c); }
+
 // A tuft of fur: a thin triangle from a base on his outline, pointing (dx, dy).
 inline void tuft(lgfx::LovyanGFX& d, float bx, float by, float dx, float dy, float len, float half, uint16_t c) {
     const float n = sqrtf(dx * dx + dy * dy);
@@ -149,15 +184,15 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
     auto leg = [&](float sw, float lift, uint16_t c) {
         const float kx = x - Sf(2) + sw * Sf(13) + lift * 0.5f, ky = gy - Sf(18) - lift * 0.7f;
         const float fx = x - Sf(1) + sw * Sf(24), fy = gy - Sf(3) - lift;
-        d.drawWideLine(x - S(4), (int)(hipY + Sf(2)), (int)kx, (int)ky, Sf(6.5f), c);
-        d.drawWideLine((int)kx, (int)ky, (int)fx, (int)fy, Sf(5.5f), c);
+        wide(d, x - S(4), (int)(hipY + Sf(2)), (int)kx, (int)ky, Sf(6.5f), c);
+        wide(d, (int)kx, (int)ky, (int)fx, (int)fy, Sf(5.5f), c);
         // Big feet, toes down a little while the foot is in the air.
-        d.drawWideLine((int)(fx - Sf(4)), (int)(fy + Sf(1)), (int)(fx + Sf(8)), (int)(fy + Sf(1) + lift * 0.35f), Sf(3.2f), c);
+        wide(d, (int)(fx - Sf(4)), (int)(fy + Sf(1)), (int)(fx + Sf(8)), (int)(fy + Sf(1) + lift * 0.35f), Sf(3.2f), c);
         // Shaggy calf.
         tuft(d, kx - Sf(4), ky + Sf(4), -1.0f, 0.6f, Sf(5), Sf(2.2f), c);
         if (bones) {                                      // the bones painted on his suit
-            d.drawWideLine(x - S(4), (int)(hipY + Sf(4)), (int)kx, (int)ky, Sf(1.4f), bone);
-            d.drawWideLine((int)kx, (int)ky, (int)fx, (int)fy, Sf(1.4f), bone);
+            wide(d, x - S(4), (int)(hipY + Sf(4)), (int)kx, (int)ky, Sf(1.4f), bone);
+            wide(d, (int)kx, (int)ky, (int)fx, (int)fy, Sf(1.4f), bone);
             d.fillCircle((int)kx, (int)ky, max(1, S(2)), bone);
         }
         if (mummy)                                        // the wraps go round
@@ -172,18 +207,18 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
                 const float f = k < 2 ? 0.35f + k * 0.35f : (k - 1) * 0.27f;
                 const float sx = k < 2 ? lerp(x - Sf(4), kx, f) : lerp(kx, fx, f);
                 const float sy = k < 2 ? lerp(hipY + Sf(2), ky, f) : lerp(ky, fy, f);
-                d.drawWideLine((int)(sx - Sf(3)), (int)sy, (int)(sx + Sf(3)), (int)(sy + Sf(0.6f)), Sf(1.5f), stripe);
+                wide(d, (int)(sx - Sf(3)), (int)sy, (int)(sx + Sf(3)), (int)(sy + Sf(0.6f)), Sf(1.5f), stripe);
             }
             const float tx = fx + Sf(8), ty = fy + Sf(1) + lift * 0.35f;
-            d.drawWideLine((int)(fx - Sf(4)), (int)(fy + Sf(1)), (int)tx, (int)ty, Sf(3.4f), farLeg ? xGreenDark : xGreen);
-            d.drawWideLine((int)tx, (int)ty, (int)(tx + Sf(3)), (int)(ty - Sf(3)), Sf(1.6f), farLeg ? xGreenDark : xGreen);
+            wide(d, (int)(fx - Sf(4)), (int)(fy + Sf(1)), (int)tx, (int)ty, Sf(3.4f), farLeg ? xGreenDark : xGreen);
+            wide(d, (int)tx, (int)ty, (int)(tx + Sf(3)), (int)(ty - Sf(3)), Sf(1.6f), farLeg ? xGreenDark : xGreen);
             d.fillCircle((int)(tx + Sf(3)), (int)(ty - Sf(3)), max(1, S(1.3f)), xGold);
         }
         if (outfit == jolly::SANTA || outfit == jolly::NUTCRACKER) {   // black boots to mid-shin
             const float bx = lerp(kx, fx, 0.5f), by = lerp(ky, fy, 0.5f);
-            d.drawWideLine((int)bx, (int)by, (int)fx, (int)fy, Sf(6), xBlack);
-            d.drawWideLine((int)(fx - Sf(4)), (int)(fy + Sf(1)), (int)(fx + Sf(8)), (int)(fy + Sf(1) + lift * 0.35f), Sf(3.8f), xBlack);
-            if (outfit == jolly::SANTA) d.drawWideLine((int)(bx - Sf(3.5f)), (int)by, (int)(bx + Sf(3.5f)), (int)(by + Sf(0.5f)), Sf(2.2f), xFur);
+            wide(d, (int)bx, (int)by, (int)fx, (int)fy, Sf(6), xBlack);
+            wide(d, (int)(fx - Sf(4)), (int)(fy + Sf(1)), (int)(fx + Sf(8)), (int)(fy + Sf(1) + lift * 0.35f), Sf(3.8f), xBlack);
+            if (outfit == jolly::SANTA) wide(d, (int)(bx - Sf(3.5f)), (int)by, (int)(bx + Sf(3.5f)), (int)(by + Sf(0.5f)), Sf(2.2f), xFur);
         }
     };
     // Arm from the shoulder: hanging and swinging, or raised (wave / armsUp).
@@ -208,13 +243,13 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
             hx = lerp(hx, (nearSide ? x - Sf(9) : x + Sf(24)) + wob, up); hy = lerp(hy, nearSide ? shY - Sf(24) : shY - Sf(34), up);
         }
         const uint16_t armC = sleeved ? (nearSide ? sleeveNear : sleeveFar) : c;
-        d.drawWedgeLine((int)shx, (int)shy, (int)ex, (int)ey, Sf(6), Sf(5), armC);
-        d.drawWedgeLine((int)ex, (int)ey, (int)hx, (int)hy, Sf(5), Sf(4), armC);
+        wedge(d, (int)shx, (int)shy, (int)ex, (int)ey, Sf(6), Sf(5), armC);
+        wedge(d, (int)ex, (int)ey, (int)hx, (int)hy, Sf(5), Sf(4), armC);
         d.fillCircle((int)hx, (int)hy, S(3.6f), c);       // a big mitt of a hand
         if (sleeved) {                                    // a cuff at the wrist
             const uint16_t cuff = outfit == jolly::SANTA ? xFur : outfit == jolly::SWEATER ? xGreen
                                 : outfit == jolly::NUTCRACKER ? xGold : outfit == jolly::ELF ? xRed : xFurShade;
-            d.drawWideLine((int)lerp(ex, hx, 0.66f), (int)lerp(ey, hy, 0.66f), (int)lerp(ex, hx, 0.8f), (int)lerp(ey, hy, 0.8f), Sf(5.2f), cuff);
+            wide(d, (int)lerp(ex, hx, 0.66f), (int)lerp(ey, hy, 0.66f), (int)lerp(ex, hx, 0.8f), (int)lerp(ey, hy, 0.8f), Sf(5.2f), cuff);
         } else {
             // Long hair hanging off the forearm.
             const float mx = (ex + hx) * 0.5f, my = (ey + hy) * 0.5f;
@@ -224,8 +259,8 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
             tuft(d, ex, ey + Sf(2), -0.5f, 1.0f, Sf(4.5f), Sf(2), c);
         }
         if (bones) {
-            d.drawWideLine((int)shx, (int)shy, (int)ex, (int)ey, Sf(1.3f), bone);
-            d.drawWideLine((int)ex, (int)ey, (int)hx, (int)hy, Sf(1.3f), bone);
+            wide(d, (int)shx, (int)shy, (int)ex, (int)ey, Sf(1.3f), bone);
+            wide(d, (int)ex, (int)ey, (int)hx, (int)hy, Sf(1.3f), bone);
             d.fillCircle((int)hx, (int)hy, max(1, S(2)), bone);
         }
         if (mummy) {
@@ -234,7 +269,7 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
                 d.drawLine((int)(wx - Sf(3)), (int)(wy - Sf(1)), (int)(wx + Sf(3)), (int)(wy + Sf(1)), wrap);
             }
             if (nearSide)                                 // a loose end trailing off his wrist
-                d.drawWideLine((int)hx, (int)hy, (int)(hx - Sf(7)), (int)(hy + Sf(8) + sinf(phase) * Sf(2)), Sf(1.6f), body);
+                wide(d, (int)hx, (int)hy, (int)(hx - Sf(7)), (int)(hy + Sf(8) + sinf(phase) * Sf(2)), Sf(1.6f), body);
         }
         // His sweets pail, in the near hand while it's down: a little pumpkin with a handle.
         if (dress != 255 && nearSide && !zombie && wave <= 0 && up <= 0) {
@@ -261,14 +296,14 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
                 d.fillCircle(px + max(1, S(2)), by - max(1, S(1)), max(1, S(1.7f)), rib);
             } else if (outfit == jolly::ELF) {                             // a candy cane, as a walking stick
                 const float bx = hx + Sf(3), by = gy - Sf(4);
-                d.drawWideLine(px, py, (int)bx, (int)by, Sf(2.4f), xFur);
+                wide(d, px, py, (int)bx, (int)by, Sf(2.4f), xFur);
                 for (int k = 1; k <= 4; k++) {
                     const float f = k / 5.0f, sx = lerp(hx, bx, f), sy = lerp(hy, by, f);
-                    d.drawWideLine((int)(sx - Sf(1.2f)), (int)(sy - Sf(1)), (int)(sx + Sf(1.2f)), (int)(sy + Sf(1)), Sf(1.4f), xRed);
+                    wide(d, (int)(sx - Sf(1.2f)), (int)(sy - Sf(1)), (int)(sx + Sf(1.2f)), (int)(sy + Sf(1)), Sf(1.4f), xRed);
                 }
-                d.drawWideLine(px, py, (int)(hx - Sf(1)), (int)(hy - Sf(4)), Sf(2.4f), xFur);
-                d.drawWideLine((int)(hx - Sf(1)), (int)(hy - Sf(4)), (int)(hx - Sf(4)), (int)(hy - Sf(5.5f)), Sf(2.4f), xRed);
-                d.drawWideLine((int)(hx - Sf(4)), (int)(hy - Sf(5.5f)), (int)(hx - Sf(6.5f)), (int)(hy - Sf(3)), Sf(2.4f), xFur);
+                wide(d, px, py, (int)(hx - Sf(1)), (int)(hy - Sf(4)), Sf(2.4f), xFur);
+                wide(d, (int)(hx - Sf(1)), (int)(hy - Sf(4)), (int)(hx - Sf(4)), (int)(hy - Sf(5.5f)), Sf(2.4f), xRed);
+                wide(d, (int)(hx - Sf(4)), (int)(hy - Sf(5.5f)), (int)(hx - Sf(6.5f)), (int)(hy - Sf(3)), Sf(2.4f), xFur);
                 d.fillCircle(px, py, S(3.6f), c);                         // his hand round it
             } else if (outfit == jolly::WOOLIES) {                         // a mug of cocoa, steaming
                 const int mw = max(4, S(6)), mh = max(4, S(6)), mx0 = px + S(1), my0 = py - mh / 2;
@@ -362,7 +397,7 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
         d.fillCircle(ex, ey, er, eyeColor);
         if (pose.slump > 0.3f) d.fillRect(ex - er - 1, ey - er - 1, 2 * er + 3, er + 1, body);   // heavy lids
     }
-    d.drawWideLine((int)(hx + Sf(1)), (int)(hy - Sf(3)), (int)(hx + Sf(10)), (int)(hy - Sf(2)), Sf(1.8f), body);   // the brow
+    wide(d, (int)(hx + Sf(1)), (int)(hy - Sf(3)), (int)(hx + Sf(10)), (int)(hy - Sf(2)), Sf(1.8f), body);   // the brow
     // The mouth: a line, or open to talk.
     const int mx = (int)(hx + Sf(9)), my = (int)(hy + Sf(8));
     if (pose.mouth == 2) d.fillEllipse(mx, my + S(1), max(2, S(2)), max(2, S(2.5f)), dark);
@@ -387,7 +422,7 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
     if (bones) {
         // Ribs, a spine and a hip bone on the suit, and a skull mask.
         const float rx = x + Sf(2);
-        d.drawWideLine((int)rx, (int)(shY + Sf(8)), (int)(x - Sf(1)), (int)(hipY - Sf(1)), Sf(1.6f), bone);
+        wide(d, (int)rx, (int)(shY + Sf(8)), (int)(x - Sf(1)), (int)(hipY - Sf(1)), Sf(1.6f), bone);
         for (int k = 0; k < 4; k++) {
             const float ry = shY + Sf(11 + k * 5.5f), half = Sf(10 - k * 1.2f);
             d.drawLine((int)(rx - half), (int)(ry + Sf(2)), (int)rx, (int)ry, bone);
@@ -434,7 +469,7 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
         d.fillTriangle((int)(hx - Sf(7)), (int)(by - Sf(17)), (int)(hx - Sf(4)), (int)(by - Sf(25)), (int)(hx - Sf(15)), (int)(by - Sf(26)), hat);
         d.fillEllipse((int)(hx - Sf(1)), (int)by, S(17), max(2, S(3)), hat);
         d.drawFastHLine((int)(hx - Sf(17)), (int)by - max(1, S(1.5f)), S(30), hatLight);
-        d.drawWideLine((int)(hx - Sf(8)), (int)(by - Sf(5)), (int)(hx + Sf(6)), (int)(by - Sf(5.5f)), Sf(1.8f), rgb(0xff8a1f));
+        wide(d, (int)(hx - Sf(8)), (int)(by - Sf(5)), (int)(hx + Sf(6)), (int)(by - Sf(5.5f)), Sf(1.8f), rgb(0xff8a1f));
         d.fillRect((int)(hx - Sf(2)), (int)(by - Sf(7.5f)), max(3, S(4)), max(3, S(4)), rgb(0xffd866));
     }
     if (dress == spooky::PUMPKIN) {
@@ -499,14 +534,14 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
         const uint16_t sack = rgb(0x8a5a2b), sackDark = rgb(0x5e3b1a);
         d.fillEllipse((int)(x - Sf(18)), (int)(shY - Sf(1)), S(12), S(11), sack);
         d.drawLine((int)(x - Sf(24)), (int)(shY - Sf(6)), (int)(x - Sf(19)), (int)(shY + Sf(6)), sackDark);
-        d.drawWideLine((int)(x - Sf(9)), (int)(shY - Sf(7)), (int)(x + Sf(3)), (int)(shY + Sf(2)), Sf(2.6f), sackDark);
+        wide(d, (int)(x - Sf(9)), (int)(shY - Sf(7)), (int)(x + Sf(3)), (int)(shY + Sf(2)), Sf(2.6f), sackDark);
         coat(xRed);
-        d.drawWideLine((int)(x - Sf(15)), (int)(hipY + Sf(8)), (int)(x + Sf(12)), (int)(hipY + Sf(7)), Sf(3.2f), xFur);   // hem
-        d.drawWideLine((int)(x + Sf(15)), (int)(shY + Sf(6)), (int)(x + Sf(11)), (int)(hipY + Sf(6)), Sf(2.4f), xFur);    // down the front
-        d.drawWideLine((int)(x - Sf(16)), (int)(hipY - Sf(3)), (int)(x + Sf(14)), (int)(hipY - Sf(4)), Sf(3.2f), xBlack); // belt
+        wide(d, (int)(x - Sf(15)), (int)(hipY + Sf(8)), (int)(x + Sf(12)), (int)(hipY + Sf(7)), Sf(3.2f), xFur);   // hem
+        wide(d, (int)(x + Sf(15)), (int)(shY + Sf(6)), (int)(x + Sf(11)), (int)(hipY + Sf(6)), Sf(2.4f), xFur);    // down the front
+        wide(d, (int)(x - Sf(16)), (int)(hipY - Sf(3)), (int)(x + Sf(14)), (int)(hipY - Sf(4)), Sf(3.2f), xBlack); // belt
         d.fillRect((int)(x + Sf(6)), (int)(hipY - Sf(6.5f)), max(3, S(5)), max(3, S(5)), xGold);
         d.fillRect((int)(x + Sf(7.3f)), (int)(hipY - Sf(5.2f)), max(1, S(2.4f)), max(1, S(2.4f)), xBlack);
-        d.drawWideLine((int)(x - Sf(9)), (int)(shY + Sf(1)), (int)(x + Sf(13)), (int)(shY + Sf(3)), Sf(3.4f), xFur);     // fur collar
+        wide(d, (int)(x - Sf(9)), (int)(shY + Sf(1)), (int)(x + Sf(13)), (int)(shY + Sf(3)), Sf(3.4f), xFur);     // fur collar
         // A full white beard and moustache (the mouth opens in it), and the hat, its tip flopping back.
         d.fillEllipse((int)(hx + Sf(6)), (int)(hy + Sf(9)), S(6), S(5), xFur);
         d.fillCircle((int)(hx + Sf(2)), (int)(hy + Sf(6)), S(4), xFur);
@@ -516,7 +551,7 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
         const float by = hy - Sf(6), flop = sinf(phase * 0.5f) * Sf(1.5f);
         d.fillTriangle((int)(hx - Sf(10)), (int)by, (int)(hx + Sf(9)), (int)(by - Sf(1)), (int)(hx - Sf(2)), (int)(by - Sf(15)), xRed);
         d.fillTriangle((int)(hx - Sf(6)), (int)(by - Sf(10)), (int)(hx + Sf(1)), (int)(by - Sf(14)), (int)(hx - Sf(16) + flop), (int)(by - Sf(9)), xRed);
-        d.drawWideLine((int)(hx - Sf(11)), (int)(by + Sf(0.5f)), (int)(hx + Sf(9)), (int)(by - Sf(1)), Sf(3.6f), xFur);
+        wide(d, (int)(hx - Sf(11)), (int)(by + Sf(0.5f)), (int)(hx + Sf(9)), (int)(by - Sf(1)), Sf(3.6f), xFur);
         d.fillCircle((int)(hx - Sf(17) + flop), (int)(by - Sf(8)), max(2, S(3.2f)), xFur);
     }
     if (outfit == jolly::ELF) {
@@ -526,7 +561,7 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
             const float bx = x - Sf(15) + k * Sf(5.6f);
             d.fillTriangle((int)bx, (int)(hipY + Sf(6)), (int)(bx + Sf(5.6f)), (int)(hipY + Sf(6)), (int)(bx + Sf(2.8f)), (int)(hipY + Sf(12)), xGreen);
         }
-        d.drawWideLine((int)(x - Sf(15)), (int)(hipY - Sf(2)), (int)(x + Sf(14)), (int)(hipY - Sf(3)), Sf(2.6f), xBlack);
+        wide(d, (int)(x - Sf(15)), (int)(hipY - Sf(2)), (int)(x + Sf(14)), (int)(hipY - Sf(3)), Sf(2.6f), xBlack);
         d.fillRect((int)(x + Sf(6)), (int)(hipY - Sf(5)), max(3, S(4)), max(3, S(4)), xGold);
         for (int k = 0; k < 4; k++) {
             const float cx2 = x - Sf(6) + k * Sf(5.5f), cy2 = shY + Sf(1) + k * Sf(0.6f);
@@ -534,7 +569,7 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
         }
         const float by = hy - Sf(6), sway = sinf(phase * 0.5f) * Sf(2);
         d.fillTriangle((int)(hx - Sf(10)), (int)by, (int)(hx + Sf(9)), (int)(by - Sf(1)), (int)(hx - Sf(20) + sway), (int)(by - Sf(16)), xGreen);
-        d.drawWideLine((int)(hx - Sf(11)), (int)(by + Sf(0.5f)), (int)(hx + Sf(9)), (int)(by - Sf(1)), Sf(3), xRed);
+        wide(d, (int)(hx - Sf(11)), (int)(by + Sf(0.5f)), (int)(hx + Sf(9)), (int)(by - Sf(1)), Sf(3), xRed);
         d.fillCircle((int)(hx - Sf(21) + sway), (int)(by - Sf(16)), max(2, S(2.4f)), xGold);
         // A pointed ear poking out under the hat.
         d.fillTriangle((int)(hx - Sf(4)), (int)(hy + Sf(1)), (int)hx, (int)(hy - Sf(2)), (int)(hx - Sf(7)), (int)(hy - Sf(8)), face);
@@ -547,12 +582,12 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
             const uint16_t c = k ? antlerLight : antler;
             const float tx = ax - Sf(6) + k * Sf(4), ty = ay - Sf(18);
             const float m1x = lerp(ax, tx, 0.45f), m1y = lerp(ay, ty, 0.45f), m2x = lerp(ax, tx, 0.75f), m2y = lerp(ay, ty, 0.75f);
-            d.drawWideLine((int)ax, (int)ay, (int)tx, (int)ty, Sf(1.9f), c);
-            d.drawWideLine((int)m1x, (int)m1y, (int)(m1x + Sf(6)), (int)(m1y - Sf(5)), Sf(1.4f), c);
-            d.drawWideLine((int)m2x, (int)m2y, (int)(m2x - Sf(5)), (int)(m2y - Sf(4)), Sf(1.3f), c);
-            d.drawWideLine((int)tx, (int)ty, (int)(tx + Sf(3)), (int)(ty - Sf(3)), Sf(1.2f), c);
+            wide(d, (int)ax, (int)ay, (int)tx, (int)ty, Sf(1.9f), c);
+            wide(d, (int)m1x, (int)m1y, (int)(m1x + Sf(6)), (int)(m1y - Sf(5)), Sf(1.4f), c);
+            wide(d, (int)m2x, (int)m2y, (int)(m2x - Sf(5)), (int)(m2y - Sf(4)), Sf(1.3f), c);
+            wide(d, (int)tx, (int)ty, (int)(tx + Sf(3)), (int)(ty - Sf(3)), Sf(1.2f), c);
         }
-        d.drawWideLine((int)(x - Sf(6)), (int)(shY - Sf(1)), (int)(x + Sf(14)), (int)(shY + Sf(2)), Sf(3), xRed);
+        wide(d, (int)(x - Sf(6)), (int)(shY - Sf(1)), (int)(x + Sf(14)), (int)(shY + Sf(2)), Sf(3), xRed);
         for (int k = 0; k < 3; k++) {
             const int bx = (int)(x - Sf(2) + k * Sf(6)), byy = (int)(shY + Sf(3) + k * Sf(0.6f));
             d.fillCircle(bx, byy, max(2, S(2.2f)), xGold);
@@ -568,7 +603,7 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
         // A red holiday sweater: a green band with a zigzag, a little tree, dots, ribbed edges.
         coat(xRed);
         const float b0 = shY + Sf(9);
-        d.drawWideLine((int)(x - Sf(16)), (int)b0, (int)(x + Sf(16)), (int)(b0 + Sf(1)), Sf(4.5f), xGreen);
+        wide(d, (int)(x - Sf(16)), (int)b0, (int)(x + Sf(16)), (int)(b0 + Sf(1)), Sf(4.5f), xGreen);
         for (int k = 0; k < 8; k++) {
             const float zx = x - Sf(15) + k * Sf(4);
             d.drawLine((int)zx, (int)(b0 + Sf(1.5f)), (int)(zx + Sf(2)), (int)(b0 - Sf(1.2f)), xFur);
@@ -580,8 +615,8 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
         d.fillRect(tx - max(1, S(1)), ty + S(9), max(2, S(2)), max(1, S(2)), rgb(0x6b4226));
         star(d, tx, ty - S(3), max(1, S(1.5f)), xGold);
         for (int k = 0; k < 6; k++) d.drawPixel((int)(x - Sf(12) + (k % 3) * Sf(4)), (int)(shY + Sf(16) + (k / 3) * Sf(6)), xFur);
-        d.drawWideLine((int)(x - Sf(15)), (int)(hipY + Sf(7)), (int)(x + Sf(12)), (int)(hipY + Sf(6)), Sf(3), xGreen);
-        d.drawWideLine((int)(x - Sf(8)), (int)(shY + Sf(1)), (int)(x + Sf(12)), (int)(shY + Sf(3)), Sf(2.6f), xGreen);
+        wide(d, (int)(x - Sf(15)), (int)(hipY + Sf(7)), (int)(x + Sf(12)), (int)(hipY + Sf(6)), Sf(3), xGreen);
+        wide(d, (int)(x - Sf(8)), (int)(shY + Sf(1)), (int)(x + Sf(12)), (int)(shY + Sf(3)), Sf(2.6f), xGreen);
     }
     if (outfit == jolly::SNOWMAN) {
         // A snowman suit: two big snowballs over his body and one over his head, coal
@@ -594,8 +629,8 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
         ball(x + Sf(1), shY + Sf(8), 14);
         ball(hx + Sf(1), hy, 11);
         for (int k = 0; k < 3; k++) d.fillCircle((int)(x + Sf(11) - k * Sf(1)), (int)(shY + Sf(6) + k * Sf(7)), max(1, S(1.6f)), xBlack);
-        d.drawWideLine((int)(hx - Sf(9)), (int)(hy + Sf(9)), (int)(hx + Sf(7)), (int)(hy + Sf(10)), Sf(3.2f), xRed);
-        d.drawWideLine((int)(hx - Sf(7)), (int)(hy + Sf(10)), (int)(hx - Sf(12)), (int)(hy + Sf(20) + sinf(phase) * Sf(1)), Sf(3), xRed);
+        wide(d, (int)(hx - Sf(9)), (int)(hy + Sf(9)), (int)(hx + Sf(7)), (int)(hy + Sf(10)), Sf(3.2f), xRed);
+        wide(d, (int)(hx - Sf(7)), (int)(hy + Sf(10)), (int)(hx - Sf(12)), (int)(hy + Sf(20) + sinf(phase) * Sf(1)), Sf(3), xRed);
         d.fillTriangle((int)(hx + Sf(8)), (int)(hy + Sf(1)), (int)(hx + Sf(8)), (int)(hy + Sf(5)), (int)(hx + Sf(17)), (int)(hy + Sf(3)), rgb(0xff8a1f));
         const int mo = pose.mouth ? S(1) : 0;
         for (int k = 0; k < 4; k++)
@@ -604,7 +639,7 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
         else { d.fillCircle(ex, ey - S(1), er + 1, xBlack); d.fillCircle(ex, ey - S(1), er, eyeColor); }
         const float by = hy - Sf(8);
         d.fillRect((int)(hx - Sf(7)), (int)(by - Sf(13)), S(14), S(13), xBlack);
-        d.drawWideLine((int)(hx - Sf(11)), (int)by, (int)(hx + Sf(10)), (int)by, Sf(2.2f), xBlack);
+        wide(d, (int)(hx - Sf(11)), (int)by, (int)(hx + Sf(10)), (int)by, Sf(2.2f), xBlack);
         d.fillRect((int)(hx - Sf(7)), (int)(by - Sf(4)), S(14), max(2, S(2.5f)), xRed);
         d.fillCircle((int)(hx + Sf(4)), (int)(by - Sf(3)), max(1, S(1.4f)), xGreen);
         d.fillCircle((int)(hx + Sf(5.5f)), (int)(by - Sf(2.5f)), max(1, S(1)), xRed);
@@ -613,12 +648,12 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
         // A red jacket with white cross belts, gold buttons and an epaulette; the big
         // nutcracker jaw (white whiskers, teeth that part as he talks); a tall black shako.
         coat(xRed);
-        d.drawWideLine((int)(x - Sf(12)), (int)(shY + Sf(4)), (int)(x + Sf(10)), (int)(hipY + Sf(4)), Sf(2.4f), xFur);
-        d.drawWideLine((int)(x + Sf(13)), (int)(shY + Sf(5)), (int)(x - Sf(10)), (int)(hipY + Sf(5)), Sf(2.4f), xFur);
+        wide(d, (int)(x - Sf(12)), (int)(shY + Sf(4)), (int)(x + Sf(10)), (int)(hipY + Sf(4)), Sf(2.4f), xFur);
+        wide(d, (int)(x + Sf(13)), (int)(shY + Sf(5)), (int)(x - Sf(10)), (int)(hipY + Sf(5)), Sf(2.4f), xFur);
         for (int k = 0; k < 4; k++) d.fillCircle((int)(x + Sf(13) - k * Sf(0.8f)), (int)(shY + Sf(9) + k * Sf(6)), max(1, S(1.4f)), xGold);
         d.fillEllipse((int)(x + Sf(7)), (int)(shY + Sf(3)), S(6), max(2, S(2.5f)), xGold);
         for (int k = 0; k < 4; k++) d.drawFastVLine((int)(x + Sf(3) + k * Sf(2.5f)), (int)(shY + Sf(5)), max(2, S(3)), xGold);
-        d.drawWideLine((int)(x - Sf(15)), (int)(hipY + Sf(1)), (int)(x + Sf(13)), (int)hipY, Sf(3), xBlack);
+        wide(d, (int)(x - Sf(15)), (int)(hipY + Sf(1)), (int)(x + Sf(13)), (int)hipY, Sf(3), xBlack);
         d.fillEllipse((int)(hx + Sf(7)), (int)(hy + Sf(5)), S(5), max(2, S(2.2f)), xFur);
         const int jy = (int)(hy + Sf(8)) + (pose.mouth ? S(1.5f) : 0);
         d.fillRect((int)(hx + Sf(4)), jy - S(1), S(7), max(2, S(3)), xFur);
@@ -634,19 +669,19 @@ inline void drawSasquatch(lgfx::LovyanGFX& d, const Theme& t, int x, int groundY
     if (outfit == jolly::WOOLIES) {
         // Bundled up: a long striped scarf, one end streaming out behind, and fluffy earmuffs.
         const float sy = shY - Sf(2);
-        d.drawWideLine((int)(x - Sf(8)), (int)sy, (int)(x + Sf(13)), (int)(sy + Sf(3)), Sf(4), xRed);
+        wide(d, (int)(x - Sf(8)), (int)sy, (int)(x + Sf(13)), (int)(sy + Sf(3)), Sf(4), xRed);
         for (int k = 0; k < 4; k++)
-            d.drawWideLine((int)(x - Sf(5) + k * Sf(5)), (int)(sy - Sf(1.5f) + k * Sf(0.7f)), (int)(x - Sf(4) + k * Sf(5)),
+            wide(d, (int)(x - Sf(5) + k * Sf(5)), (int)(sy - Sf(1.5f) + k * Sf(0.7f)), (int)(x - Sf(4) + k * Sf(5)),
                            (int)(sy + Sf(2) + k * Sf(0.7f)), Sf(1.2f), xFur);
         float px0 = x - Sf(7), py0 = sy + Sf(1);
         for (int k = 1; k <= 5; k++) {
             const float px1 = x - Sf(7) - k * Sf(5.5f), py1 = sy + Sf(1) + k * Sf(1.5f) + sinf(phase * 1.2f - k * 0.9f) * Sf(1.8f) * k / 3;
-            d.drawWideLine((int)px0, (int)py0, (int)px1, (int)py1, Sf(3.4f), k % 2 ? xRed : xFur);
+            wide(d, (int)px0, (int)py0, (int)px1, (int)py1, Sf(3.4f), k % 2 ? xRed : xFur);
             px0 = px1; py0 = py1;
         }
         for (int k = 0; k < 3; k++) d.drawLine((int)px0, (int)py0, (int)(px0 - Sf(3)), (int)(py0 - Sf(1.5f) + k * Sf(1.5f)), xRed);
-        d.drawWideLine((int)(hx - Sf(3)), (int)(hy - Sf(2)), (int)(hx - Sf(1)), (int)(hy - Sf(10)), Sf(1.8f), xRed);
-        d.drawWideLine((int)(hx - Sf(1)), (int)(hy - Sf(10)), (int)(hx + Sf(6)), (int)(hy - Sf(10)), Sf(1.8f), xRed);
+        wide(d, (int)(hx - Sf(3)), (int)(hy - Sf(2)), (int)(hx - Sf(1)), (int)(hy - Sf(10)), Sf(1.8f), xRed);
+        wide(d, (int)(hx - Sf(1)), (int)(hy - Sf(10)), (int)(hx + Sf(6)), (int)(hy - Sf(10)), Sf(1.8f), xRed);
         d.fillCircle((int)(hx - Sf(3)), (int)(hy + Sf(0.5f)), S(4.2f), xFur);
         d.fillCircle((int)(hx - Sf(3.5f)), (int)(hy + Sf(1)), max(1, S(2.6f)), xFurShade);
     }
