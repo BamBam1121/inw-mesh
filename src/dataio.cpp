@@ -813,7 +813,7 @@ void importBeforeNode(char* report, size_t cap) {
     const bool there = SD.exists("/inw/identity/_main.id");
     const bool got = there && copyFile(SD, "/inw/identity/_main.id", SPIFFS, "/identity/_main.id") >= 96;
     if (got) logs.add(LOG_WARN, "identity restored from the sd card");
-    if (got || (!there && sdMounted() && SD.exists("/inw"))) setFreshMark("key", 0);   // or the card has none
+    if (got) setFreshMark("key", 0);
   }
   if (whole) {
     uint8_t d = dedupeChannels();
@@ -875,7 +875,9 @@ void importBeforeNode(char* report, size_t cap) {
           identityFromHex(doc["private_key"] | "", doc["public_key"] | "")) from = "json export";
       if (f) f.close();
     }
-    if (!from && !s_cardOld && s_state != SD_NONE && (onCard || !sdMounted() || SD.exists("/inw"))) { setFreshMark("key", 1); logs.add(LOG_WARN, "the key on the sd card won't read"); }
+    // A card is in but gave no key: it may only have failed to read. Looked at again on
+    // every start until a backup finds there really is none on it.
+    if (!from && !s_cardOld && s_state != SD_NONE) { setFreshMark("key", 1); logs.add(LOG_INFO, "no key on the sd card, or it won't read"); }
     note("identity", from);
   }
 }
@@ -1170,7 +1172,9 @@ const char* sdBackupNow(bool force) {
     s_progress = "copying channels to sd";
     if (mirrorStore("/channels2", SD, "/inw/channels2", CHANNEL_REC, force)) n++;
     s_progress = "copying identity to sd";
-    if (freshMark("key")) n++;        // the card's is the older, real one: left alone
+    const bool older = freshMark("key") && SD.exists("/inw/identity/_main.id");
+    if (freshMark("key") && !older && sdMounted()) setFreshMark("key", 0);
+    if (older) n++;                   // the card's is the older, real one: left alone
     else if (fileSize(SPIFFS, "/identity/_main.id") >= 96 &&
         copyFile(SPIFFS, "/identity/_main.id", SD, "/inw/identity/_main.id")) n++;
     s_progress = "copying settings to sd";
