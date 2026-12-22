@@ -108,8 +108,8 @@ public:
       if (r.flags & 1) { g.setTextColor(t.amber, bg); rx -= 10; g.drawString("*", rx, y + 7); rx -= 6; }
       const char* ago = timeAgo(r.lastmod);
       g.setTextColor(t.dim, bg);
-      rx -= 44;
-      g.drawString(ago, rx + 44 - g.textWidth(ago), y + 7);
+      rx -= max(44, (int)g.textWidth(ago) + 6);          // "long ago" is wider than a time
+      g.drawString(ago, L::W - 12 - (r.flags & 1 ? 16 : 0) - g.textWidth(ago), y + 7);
       String p = pathText(r.pathLen);
       rx -= 60;
       g.drawString(p, rx + 54 - g.textWidth(p), y + 7);
@@ -238,6 +238,7 @@ public:
       const char* l = g_node->cliLog[first + i];
       char safe[80];
       sanitize(l, safe, sizeof(safe));
+      richFit(g, safe, L::W - 18);
       g.setTextColor(l[0] == '>' ? t.green : t.txt, t.bg);
       g.drawString(safe, 10, top + i * 17);
     }
@@ -247,8 +248,10 @@ public:
     g.setTextColor(t.green, t.panel);
     g.drawString(">", 14, y + 4);
     g.setTextColor(t.white, t.panel);
-    g.drawString(_cmd, 28, y + 4);
-    if (_caret) g.fillRect(29 + g.textWidth(_cmd), y + 5, 2, 14, t.green);
+    const char* tail = _cmd.c_str();                   // a long one: its end, where the typing is
+    while (*tail && g.textWidth(tail) > L::W - 52) tail++;
+    g.drawString(tail, 28, y + 4);
+    if (_caret) g.fillRect(29 + g.textWidth(tail), y + 5, 2, 14, t.green);
   }
 private:
   void run() {

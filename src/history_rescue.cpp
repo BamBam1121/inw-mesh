@@ -212,7 +212,7 @@ uint16_t History::rescue(bool force) {
   Preferences p;
   uint32_t was = 0;
   if (p.begin("inw-hclr", true)) { was = p.getUInt("sig", 0); force = force || p.getUChar("force", 0); p.end(); }
-  if (!force && sig == was) return 0;
+  if (!force && (sig == was || cardFromBefore())) return 0;    // reset with these on the card: only when asked for
   if (flashSrc.empty() && cardSrc.empty()) {
     if (force) logs.add(LOG_WARN, "msgs: no copies found to restore");
     return 0;

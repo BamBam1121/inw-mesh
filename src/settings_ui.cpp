@@ -41,7 +41,7 @@ static void markForgotten(bool on) {
   Preferences p;
   if (!p.begin("inw-fresh", false)) return;
   if (on) { p.putUChar("fresh", 1); p.putUChar("noimp", 1); }
-  else { p.remove("fresh"); p.remove("noimp"); }
+  else { p.remove("fresh"); p.remove("noimp"); p.remove("card"); }
   p.end();
 }
 
@@ -972,7 +972,8 @@ static void backupsMenu() {
     confirm("Reset everything?", "like new: contacts, channels, messages, keys, name and settings go, and the backups on the sd card too. maps stay. restarts",
             [] {
               nav.busy("erasing sd backups...");
-              sdEraseBackups();
+              // Left behind, they still don't come back (wipeNow's "card" mark), but say so.
+              if (!strcmp(sdEraseBackups(), SD_ERASE_FAILED)) { nav.busy("the card wouldn't erase: format it"); delay(3000); }
               if (!wipeRequest(true)) { nav.toast("couldn't start the reset", 4000); return; }
               nav.toast("resetting, restarting");
               delay(800);
@@ -1275,7 +1276,7 @@ public:
         String s = TILES[i].sub();
         if (s.length()) {
           g.setTextColor(t.dim, on ? t.focus : t.panel);
-          g.drawString(s, x + 50, y + 28);
+          drawUtf8(g, s.c_str(), x + 50, y + 28, tw - 58);
         }
       }
     }

@@ -264,6 +264,7 @@ public:
       else if ((c->out_path_len & 63) == 0) snprintf(sub, sizeof(sub), "direct  %s", timeAgo(c->lastmod));
       else snprintf(sub, sizeof(sub), "%u hop%s  %s", c->out_path_len & 63, (c->out_path_len & 63) == 1 ? "" : "s", timeAgo(c->lastmod));
     }
+    if (L::W < 400) richFit(g, sub, 150);              // a long region name: the chat's own name keeps half
     drawHeader(g, title, sub);
 
     const int top = L::BODY_Y + 2, bottom = composeTop();
@@ -390,7 +391,12 @@ private:
     uint16_t st[12]; uint8_t ln[12];
     g.setFont(chatFont());
     const int lh = chatLineH(g);
-    const int nl = wrapText(g, text, L::W - 90, st, ln, 12);
+    char meta[48];                                     // beside the first line: as wide as it is, not a guess
+    metaText(m, meta, sizeof(meta));
+    g.setFont(&fonts::Font2);
+    const int metaW = g.textWidth(meta);
+    g.setFont(chatFont());
+    const int nl = wrapText(g, text, L::W - max(90, metaW + 22), st, ln, 12);
     const int h = nl * lh + 2;
     if (measureOnly) { g.setFont(&fonts::Font2); return h; }
     const int y = bottomY - h;
@@ -402,10 +408,8 @@ private:
     }
     richEmojiDrop(0);
     g.setFont(&fonts::Font2);
-    char meta[48];
-    metaText(m, meta, sizeof(meta));
     g.setTextColor(m.status == ST_FAILED ? t.red : t.dim, selected ? t.focus : t.bg);
-    g.drawString(meta, L::W - 8 - g.textWidth(meta), y + 1);
+    g.drawString(meta, L::W - 8 - metaW, y + 1);
     notePos(m.id, L::W - 16, y + 8);
     return h;
   }

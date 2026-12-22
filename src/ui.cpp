@@ -898,6 +898,14 @@ void MenuView::draw(Canvas& g) {
       }
       case RowKind::Value: case RowKind::Adjust: case RowKind::Info: {
         String v = r.value ? r.value() : String();
+        // A long one (a name, a quick reply, a note) is cut short, never drawn over the label.
+        const int room = rx - 12 - min(L::W - 170, widthUtf8(g, r.label.c_str())) - (on && _editing ? 30 : 0) - 12;
+        if (g.textWidth(v) > room) {
+          char cut[96];
+          sanitize(v.c_str(), cut, sizeof(cut));
+          richFit(g, cut, max(room, 40));
+          v = cut;
+        }
         const int vw = g.textWidth(v);
         if (on && _editing) {
           g.fillRoundRect(rx - vw - 10, y + 1, vw + 14, L::ROW_H - 2, 4, t.green);

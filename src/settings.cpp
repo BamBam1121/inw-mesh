@@ -56,6 +56,7 @@ void UiSettings::load() {
   p.end();
 }
 
+static bool s_mirrorWins = false;     // NVS still holds settings older than the flash copy
 void UiSettings::save() {
   Preferences p;
   if (!p.begin("inw-ui", false)) {
@@ -75,8 +76,29 @@ void UiSettings::save() {
     Serial.println("[ui] settings NOT saved to NVS (full or damaged?): the flash copy stands in");
     logs.add(LOG_WARN, "settings not saved to nvs");
   }
+  // Even the old blob won't go: mark the flash copy as the one to believe at the next start.
+  const bool stale = !saved && p.isKey("blob");
   p.end();
+  if (stale != s_mirrorWins) {
+    s_mirrorWins = stale;
+    if (!stale) SPIFFS.remove("/ui.win");
+    else { File f = SPIFFS.open("/ui.win", FILE_WRITE); if (f) { f.write((uint8_t)1); f.close(); } }
+  }
   saveMirror();
+}
+
+bool UiSettings::mirrorWins() { return s_mirrorWins; }
+
+// At start-up, when /ui.win is on flash (importBeforeNode's listing sees it).
+bool UiSettings::adoptMirror() {
+  s_mirrorWins = true;
+  uint8_t buf[sizeof(UiSettings) + 1];
+  File f = SPIFFS.open(MIRROR, FILE_READ);
+  const size_t n = f ? min((size_t)f.size(), sizeof(buf)) : 0;
+  const bool ok = n >= 2 && f.read(buf, n) == (int)n && buf[0] == VERSION;
+  if (f) f.close();
+  if (ok) adopt(this, buf + 1, n - 1);
+  return ok;
 }
 
 // Same bytes as the NVS blob, one version byte in front. Only written when it
@@ -102,6 +124,7 @@ bool UiSettings::cameFromNvs() { return s_fromNvs; }
 
 // Called once storage is up (load() runs before SPIFFS is mounted, because the
 // screen needs a theme first). Only touches anything when NVS came up empty.
+uint8_t cardFromBefore();   // dataio.cpp
 const char* UiSettings::restoreIfWiped(bool sdReady) {
   if (s_fromNvs) return nullptr;
   uint8_t buf[sizeof(UiSettings) + 1];
@@ -114,7 +137,7 @@ const char* UiSettings::restoreIfWiped(bool sdReady) {
     from = "flash copy";
   }
   if (f) f.close();
-  if (!from && sdReady) {
+  if (!from && sdReady && cardFromBefore() != 1) {
     File g = SD.open("/inw/ui.bin", FILE_READ);
     n = g ? min((size_t)g.size(), sizeof(buf)) : 0;
     if (g && n >= 2 && g.read(buf, n) == (int)n && buf[0] == VERSION) {

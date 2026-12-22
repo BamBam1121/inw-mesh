@@ -2138,9 +2138,7 @@ void setup() {
     // No bootStep here: it would make the progress bar jump on the rare boot
     // that restores. The log line says what happened.
     Serial.printf("[boot] settings           %s\n", from ? from : "defaults (no copy to restore)");
-  } else if (fsOk) {
-    ui_settings.saveMirror();               // keep the copy current from the first boot
-  }
+  }   // else importBeforeNode() brings the copy on flash up to date
   // The web installer's "start fresh" or "reset everything", asked for over USB
   // before this start (dataio.h). Done here, with nothing else running yet.
   if (const uint8_t wipe = wipePending()) {
@@ -2158,6 +2156,7 @@ void setup() {
   }
   char report[96];
   importBeforeNode(report, sizeof(report));
+  if (ui_settings.mirrorWins()) { app::applyTheme(); app::applyDisplay(); app::applySound(); }
   bootStep("restore", true, report);
   bootStep("messages", history.begin());
   regions::begin();                               // channels' region scopes (regions.h)

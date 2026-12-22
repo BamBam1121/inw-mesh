@@ -291,6 +291,7 @@ public:
     g.fillRect(0, L::HEAD_Y, L::W, L::H - L::HEAD_Y, t.red);
     // A shockwave out from the middle on every beat of the countdown. Red in
     // every theme: an emergency screen should always look like one.
+    g.setClipRect(0, L::HEAD_Y, L::W, L::H - L::HEAD_Y);        // not over the status bar
     const uint32_t beat = (millis() - s_armAt) % 1000;
     for (int k = 0; k < 2; k++) {
       const float ph = (beat + k * 350) % 1000 / 1000.0f;
@@ -299,6 +300,7 @@ public:
       g.drawCircle(L::W / 2, 118, r, c);
       g.drawCircle(L::W / 2, 118, r + 1, c);
     }
+    g.clearClipRect();
     g.setTextColor(t.white, t.red);
     g.setTextDatum(textdatum_t::middle_center);
     g.setFont(&fonts::Font4);
@@ -314,8 +316,10 @@ public:
     if (idx >= 0 && g_node && g_node->getChannel(idx, ch)) {
       char nm[40];
       sanitize(ch.name, nm, sizeof(nm));
-      snprintf(b, sizeof(b), "to channel %s, with your position", nm);
-      g.drawString(b, L::W / 2, y);
+      richFit(g, nm, L::W - 230);
+      char to[80];
+      snprintf(to, sizeof(to), "to channel %s, with your position", nm);
+      g.drawString(to, L::W / 2, y);
     }
     g.drawString("press any key to cancel", L::W / 2, s_armWhy[0] ? 182 : 180);
     g.setTextDatum(textdatum_t::top_left);

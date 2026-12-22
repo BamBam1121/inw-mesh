@@ -65,6 +65,15 @@ public:
     free(fileBuf);
   }
 
+  // In memory already (or known to be missing): get() answers at once.
+  bool ready(int z, int x, int y, uint8_t layer) const {
+    const int n = 1 << z;
+    if (y < 0 || y >= n) return true;
+    x = ((x % n) + n) % n;
+    for (auto& s : slots) if (s.z == z && s.x == x && s.y == y && s.layer == layer) return true;
+    return false;
+  }
+
   // Returns the sprite, or null when there is no tile for this spot.
   lgfx::LGFX_Sprite* get(int z, int x, int y, uint8_t layer) {
     const int n = 1 << z;
@@ -149,6 +158,7 @@ struct MapNode {
   uint8_t type;
   double lat, lon;
   float dist;
+  double wx, wy;             // lon2x/lat2y at zoom 0
 };
 
 // What the map shows of the nodes (GitHub #10): every node with names, every node as
@@ -229,7 +239,9 @@ public:
     else key('c');
   }
 
+  bool _pending = false;                 // tiles still to be read from the card
   void tick() override {
+    if (_pending) dirty = true;
     // Finished downloads are written HERE, on the loop task: the SD card shares
     // the SPI bus with the panel and radio, so no other task may touch it.
     wifi::TileDone d;
@@ -264,11 +276,17 @@ public:
     const int tx1 = (int)floor((left + L::W) / TILE), ty1 = (int)floor((top + MAP_H) / TILE);
     g.setClipRect(0, MAP_Y, L::W, MAP_H);
     g.fillRect(0, MAP_Y, L::W, MAP_H, t.panel);
-    bool any = false;
+    // One tile read from the card a frame (60-150 ms each): the map moves at once and its
+    // tiles fill in, instead of everything waiting for all of them.
+    bool any = false, loaded = false;
+    _pending = false;
     for (int ty = ty0; ty <= ty1; ty++) {
       for (int tx = tx0; tx <= tx1; tx++) {
         const int sx = (int)lround(tx * TILE - left), sy = (int)lround(ty * TILE - top) + MAP_Y;
-        lgfx::LGFX_Sprite* s = _cache->get(_z, tx, ty, _layer);
+        const bool have = _cache->ready(_z, tx, ty, _layer);
+        if (!have && loaded) _pending = true;
+        lgfx::LGFX_Sprite* s = have || !loaded ? _cache->get(_z, tx, ty, _layer) : nullptr;
+        if (!have) loaded = true;
         if (s) { s->pushSprite(&g, sx, sy); any = true; }
         else {
           // No tile: a faint grid so panning still reads as movement.
@@ -281,17 +299,26 @@ public:
     }
     // Nodes
     g.setFont(&fonts::Font2);
+    static uint8_t taken[3][((L::W + 40) / 3 + 1) * ((L::H + 40) / 3 + 1) / 8 + 1];     // a bit for every 3 x 3 px, for each kind
+    memset(taken, 0, sizeof(taken));
+    const double full = (double)(1u << _z);
+    const bool labelled = ui_settings.mapLabels && _z >= 11;
     for (int i = 0; i < (int)_nodes.size(); i++) {
       const MapNode& n = _nodes[i];
-      const int x = (int)lround(lon2x(n.lon, _z) - left);
-      const int y = (int)lround(lat2y(n.lat, _z) - top) + MAP_Y;
-      if (x < -20 || x > L::W + 20 || y < MAP_Y - 20 || y > L::H + 20) continue;
+      const int x = (int)lround(n.wx * full - left), y = (int)lround(n.wy * full - top) + MAP_Y;
+      if (x < -20 || x >= L::W + 20 || y < MAP_Y - 20 || y >= L::H + 20) continue;
       const bool f = i == _focus;
+      if (!f && !labelled) {
+        const int cell = (y + 20) / 3 * ((L::W + 40) / 3 + 1) + (x + 20) / 3;
+        uint8_t& b = taken[n.type == ADV_TYPE_REPEATER ? 0 : n.type == ADV_TYPE_ROOM ? 1 : 2][cell >> 3];
+        if (b & (1 << (cell & 7))) continue;
+        b |= 1 << (cell & 7);
+      }
       const uint16_t col = n.type == ADV_TYPE_REPEATER ? t.green : n.type == ADV_TYPE_ROOM ? t.amber : t.blue;
       if (n.type == ADV_TYPE_REPEATER) { g.fillTriangle(x, y - 6, x - 5, y + 4, x + 5, y + 4, col); g.drawTriangle(x, y - 7, x - 6, y + 5, x + 6, y + 5, t.bg); }
       else { g.fillCircle(x, y, 4, col); g.drawCircle(x, y, 5, t.bg); }
       if (f) g.drawCircle(x, y, 9, t.white);
-      if ((ui_settings.mapLabels && _z >= 11) || f) {
+      if (labelled || f) {
         char nm[40];
         sanitize(n.name, nm, sizeof(nm) - 4);
         richFit(g, nm, 130);
@@ -409,6 +436,7 @@ private:
       n.lat = c.gps_lat / 1e6; n.lon = c.gps_lon / 1e6;
       if (fabs(n.lat) > 85 || fabs(n.lon) > 180) continue;
       n.dist = me ? (float)app::distanceKm(mla, mlo, n.lat, n.lon) : -1.0f;
+      n.wx = lon2x(n.lon, 0); n.wy = lat2y(n.lat, 0);
       _nodes.push_back(n);
     }
     std::sort(_nodes.begin(), _nodes.end(), [](const MapNode& a, const MapNode& b) {

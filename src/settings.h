@@ -94,6 +94,8 @@ struct UiSettings {
   void load();
   void save();
   void saveMirror();                        // copy beside the mesh stores
+  static bool mirrorWins();    // that is what happened at this start
+  bool adoptMirror();          // the flash copy over what NVS gave (it refused a change)
   bool cameFromNvs();                       // false when NVS came up empty
   const char* restoreIfWiped(bool sdReady); // where they came back from, or nullptr
 };

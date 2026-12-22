@@ -26,6 +26,8 @@ const char* sdFormatAny();
 // maps and other files stay. For a secondhand device that keeps bringing back the
 // last owner's contacts, channels and messages.
 const char* sdEraseBackups();
+#define SD_ERASE_FAILED "couldn't erase all of it - format the card"
+uint8_t cardFromBefore();         // not 0: this device was reset without clearing the card (dataio.cpp, "card")
 #if INW_DEV
 const char* sdTest(const char* what);   // developer build: info | ls | keep | gpt | back | format
 #endif
