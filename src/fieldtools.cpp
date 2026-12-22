@@ -74,12 +74,29 @@ static bool openLog(const char* dir, const char* stem, const char* header, char*
   return true;
 }
 
+// Lines wait here until nobody is using the screen, half a minute at most: opening a file on
+// the card for each one was a hitch at every point of a trail, on the map being looked at.
+static String s_held;
+static char s_heldFor[64] = "";
+static uint32_t s_heldAt = 0;
+void saveLog() {
+  if (!s_held.length()) return;
+  if (sdMounted()) {
+    File f = SD.open(s_heldFor, FILE_APPEND);
+    if (f) { f.print(s_held); f.close(); }
+    else sdWriteFailed("field log");
+  }
+  s_held = String();
+}
 static void appendLine(const char* path, const String& line) {
   if (!path[0] || !sdMounted()) return;
-  File f = SD.open(path, FILE_APPEND);
-  if (!f) { sdWriteFailed("field log"); return; }
-  f.println(line);
-  f.close();
+  if (strcmp(path, s_heldFor) || s_held.length() > 2000) saveLog();
+  if (!s_held.length()) { strlcpy(s_heldFor, path, sizeof(s_heldFor)); s_heldAt = millis(); }
+  s_held += line;
+  s_held += "\r\n";
+}
+static void saveLogTick() {
+  if (s_held.length() && (dimmer.asleep() || dimmer.idleFor() > 2000 || millis() - s_heldAt > 30000)) saveLog();
 }
 
 static String utcStamp() {
@@ -122,6 +139,7 @@ static void rangeStart() {
 static void rangeStop() {
   if (!s_range) return;
   s_range = false;
+  saveLog();
   logs.add(LOG_INFO, "range test stopped: %lu rounds, %lu answers", (unsigned long)s_rounds, (unsigned long)s_hitsTotal);
 }
 
@@ -595,6 +613,7 @@ static void trailStart() {
 static void trailStop() {
   if (!s_trail) return;
   s_trail = false;
+  saveLog();
   logs.add(LOG_INFO, "trail stopped: %u points, %s", (unsigned)(s_pts ? s_pts->size() : 0), distText(s_walked).c_str());
 }
 
@@ -648,6 +667,7 @@ void tick() {
   manDownTick();
   sosTick();
   trailTick();
+  saveLogTick();
 }
 
 void openMenu() {

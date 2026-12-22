@@ -297,6 +297,7 @@ double inwLocLon() { double la = sensors.node_lat, lo = sensors.node_lon; inwLoc
 
 void app::reboot() {
   battSave(true);
+  field::saveLog();
   if (g_node) {
     if (g_node->hasPendingWork()) g_node->saveContactsNow();   // contact saves are batched; don't drop one
     g_node->savePrefsNow();
@@ -307,6 +308,7 @@ void app::reboot() {
 // For after contacts were deleted on purpose: saving the ones still in memory
 // would write straight back what was just forgotten.
 void app::rebootDiscard() {
+  field::saveLog();
   inwStoreFlush(10000);
   ui_settings.save(); delay(200); ESP.restart();
 }
@@ -323,6 +325,7 @@ bool app::powerOff(const char* why) {
   logs.add(LOG_INFO, "powering off (%s)", why);
   // A flat battery can turn it off in a pocket with the screen dark: no show then.
   const bool show = !dimmer.asleep();
+  field::saveLog();
   if (g_node) {
     if (g_node->hasPendingWork()) g_node->saveContactsNow();
     g_node->savePrefsNow();
@@ -893,6 +896,7 @@ static void clearForceDownloadBoot() { REG_WRITE(RTC_CNTL_OPTION1_REG, 0); }
 
 // Restarts into the chip's own download mode: no BOOT/RESET buttons needed.
 void app::rebootToFlashMode() {
+  field::saveLog();
   if (g_node) {
     if (g_node->hasPendingWork()) g_node->saveContactsNow();
     g_node->savePrefsNow();
@@ -1033,6 +1037,7 @@ static void usbCommands() {
         g_node->savePrefsNow();
       }
       ui_settings.save();
+      field::saveLog();
       // Someone is about to flash (the web installer, or a developer). Writes that wait
       // for the screen to go dark (inwSetUserBusy) go now: a dropped frame doesn't
       // matter here, and with the screen on they waited past the 10 s, answered
@@ -2745,14 +2750,18 @@ void loop() {
   static bool bleWas = false;
   if (bleConnected() != bleWas) { bleWas = bleConnected(); nav.statusChanged(); if (bleWas) nav.toast("phone connected"); }
 
-  if (s_prefsDirtyAt && millis() - s_prefsDirtyAt > 3000) { s_prefsDirtyAt = 0; if (g_node) g_node->savePrefsNow(); }
+  // Settings go to flash a few seconds after the last change, and in a moment without a key or
+  // a turn of the wheel: writing them stops both cores for as long as the flash takes. Someone
+  // who never lets go waits for it after a few more.
+  const bool quiet = dimmer.asleep() || dimmer.idleFor() > 600;
+  if (s_prefsDirtyAt && millis() - s_prefsDirtyAt > (quiet ? 3000u : 7000u)) { s_prefsDirtyAt = 0; if (g_node) g_node->savePrefsNow(); }
   // No contacts flush here on purpose. MeshCore already writes them lazily, five
   // seconds after anything changes them (LAZY_CONTACTS_WRITE_DELAY in MyMesh),
   // so a timer of ours only added a second full-file write on top of that - and
   // hasPendingWork() is also true for queued outbound packets, so it fired far
   // more often than intended. Each write is the whole table, about a second at
   // 1000+ contacts, with the screen frozen for it.
-  if (s_uiDirtyAt && millis() - s_uiDirtyAt > 2000) { s_uiDirtyAt = 0; ui_settings.save(); }
+  if (s_uiDirtyAt && millis() - s_uiDirtyAt > (quiet ? 2000u : 6000u)) { s_uiDirtyAt = 0; ui_settings.save(); }
   if (g_shotAt && (int32_t)(millis() - g_shotAt) >= 0) { g_shotAt = 0; takeScreenshot(); }
 #if INW_DEV
   // USB "regions scan": each answer prints as it comes (onNodeEvent), the tally at the end.

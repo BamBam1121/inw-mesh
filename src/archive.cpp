@@ -92,7 +92,7 @@ void tick(bool screenDark) {
 
 bool has(const ConvKey& k) {
   for (int i = 0; i < s_n; i++) if (s_q[i].conv == k) return true;
-  if (!sdMount()) return false;
+  if (!sdMounted()) return false;            // asked as a menu opens: looking for a card with none in is half a second
   char path[40];
   pathFor(k, path, sizeof(path));
   return SD.exists(path);

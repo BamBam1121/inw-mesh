@@ -398,10 +398,13 @@ int drawRich(lgfx::LovyanGFX& g, const char* s, int x, int y, int n) {
 void richFit(lgfx::LovyanGFX& g, char* s, int maxW) {
   if (richWidth(g, s, -1) <= maxW) return;
   const int dots = g.textWidth("...");
-  int n = strlen(s);
-  while (n > 0 && richWidth(g, s, n) + dots > maxW) {
-    n--;
-    if (n > 0 && isMarker(s[n - 1])) n--;          // never split a marker pair
+  // The longest beginning that fits, looked for by halves: a letter less each time, each
+  // measured from the start, was a millisecond for every long line of a list.
+  int n = 0, no = strlen(s);                       // this much fits; this much doesn't
+  while (no - n > 1) {
+    int at = (n + no) / 2;
+    if (isMarker(s[at - 1]) && !(at > 1 && isMarker(s[at - 2]))) { if (at + 1 < no) at++; else if (--at <= n) break; }    // never split a marker pair
+    if (richWidth(g, s, at) + dots > maxW) no = at; else n = at;
   }
   s[n] = 0;
   strcat(s, "...");

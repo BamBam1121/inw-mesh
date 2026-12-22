@@ -28,6 +28,7 @@ void pinSosChannel();       // start-up: the SOS channel from before it was kept
   struct TrailPt { float lat, lon; };
   bool trailOn();
   const TrailPt* trail(size_t& n);         // points recorded (kept after stopping)
+  void saveLog();                          // what the range test and the trail have still to write: before it goes off
 
   void openMenu();
 }

@@ -9,10 +9,13 @@
 #include "node.h"
 #include "dataio.h"
 #include "netwifi.h"
+#include "backlight.h"
 #include <SD.h>
 #include <math.h>
 #include <algorithm>
 #include <esp_heap_caps.h>
+
+extern void markUiDirty();   // main.cpp
 
 namespace {
 
@@ -43,12 +46,15 @@ struct TileSlot {
 // a whole SD.begin - allocations, a file system registration, SPI traffic on the bus
 // the screen and radio share - and with no card the map used to make one for every
 // tile it looked at and every tile that came in, inside the draw.
+// Even every 20 s that was half a second of a still map in the hands of someone moving it:
+// a map just opened looks, and after that only every two minutes.
+static bool s_mapNew = true;
 static bool mapCard() {
   static uint32_t triedAt = 0;
   static bool tried = false;
   if (sdMounted()) return true;
-  if (tried && millis() - triedAt < 20000) return false;
-  tried = true;
+  if (tried && millis() - triedAt < (s_mapNew ? 20000 : 120000)) return false;
+  tried = true; s_mapNew = false;
   triedAt = millis();
   return sdMount();
 }
@@ -152,13 +158,33 @@ private:
   }
 };
 
+// A place on the world map in 2^32nds of it, across and down. Working one out takes a tangent
+// and a logarithm in doubles, which this chip does in software; from here to the screen is a
+// subtraction and one multiplication (Eye). At zoom 17 a pixel is still 128 of them.
+struct Spot { uint32_t x, y; };
+uint32_t spotX(int32_t lonE6) { return (uint32_t)(((uint64_t)(lonE6 + 180000000LL) << 32) / 360000000ULL); }
+uint32_t spotY(int32_t latE6) { return (uint32_t)(int64_t)(lat2y(latE6 / 1e6, 0) / TILE * 4294967296.0); }
+// The corner of the screen as one, and pixels to each 2^32nd.
+struct Eye {
+  uint32_t x, y;
+  float k;
+  Eye(int z, double left, double top) {
+    const double world = (double)(1 << z) * TILE;
+    x = (uint32_t)(int64_t)floor(left / world * 4294967296.0);
+    y = (uint32_t)(int64_t)floor(top / world * 4294967296.0);
+    k = (float)(world / 4294967296.0);
+  }
+  int scrX(const Spot& s) const { return (int)lroundf((float)(int32_t)(s.x - x) * k); }
+  int scrY(const Spot& s) const { return (int)lroundf((float)(int32_t)(s.y - y) * k) + MAP_Y; }
+};
+
 struct MapNode {
   uint8_t pub[32];
   char name[32];
   uint8_t type;
-  double lat, lon;
+  int32_t lat, lon;          // in millionths of a degree, as MeshCore has them
   float dist;
-  double wx, wy;             // lon2x/lat2y at zoom 0
+  Spot at;
 };
 
 // What the map shows of the nodes (GitHub #10): every node with names, every node as
@@ -182,6 +208,7 @@ class MapView : public View {
 public:
   bool flows() override { return false; }
   MapView(double lat, double lon, const char* focus) {
+    s_mapNew = true;
     _cache = new TileCache();
     _z = constrain((int)ui_settings.mapZoom, 3, 17);
     double mla, mlo;
@@ -199,7 +226,7 @@ public:
     ui_settings.mapZoom = _z;
     ui_settings.mapLat = _lat;
     ui_settings.mapLon = _lon;
-    ui_settings.save();
+    markUiDirty();                       // stored in a moment, not while the screen changes back
     delete _cache;
   }
   bool wantsAllKeys() override { return true; }
@@ -246,8 +273,10 @@ public:
     if (_pending) dirty = true;
     // Finished downloads are written HERE, on the loop task: the SD card shares
     // the SPI bus with the panel and radio, so no other task may touch it.
+    // One between two frames, and none while the wheel turns or keys move it: each is a file to
+    // make and write. They wait in the queue meanwhile.
     wifi::TileDone d;
-    while (wifi::pollTile(d)) {
+    if (dimmer.idleFor() > 500 && wifi::pollTile(d)) {
       if (mapCard()) {
         char dir[40], path[64];
         snprintf(dir, sizeof(dir), "/tiles/%u", d.z);
@@ -324,11 +353,11 @@ public:
     g.setFont(&fonts::Font2);
     static uint8_t taken[3][((L::W + 40) / 3 + 1) * ((L::H + 40) / 3 + 1) / 8 + 1];     // a bit for every 3 x 3 px, for each kind
     memset(taken, 0, sizeof(taken));
-    const double full = (double)(1u << _z);
+    const Eye eye(_z, left, top);
     const bool labelled = ui_settings.mapLabels && _z >= 11;
     for (int i = 0; i < (int)_nodes.size(); i++) {
       const MapNode& n = _nodes[i];
-      const int x = (int)lround(n.wx * full - left), y = (int)lround(n.wy * full - top) + MAP_Y;
+      const int x = eye.scrX(n.at), y = eye.scrY(n.at);
       if (x < -20 || x >= L::W + 20 || y < MAP_Y - 20 || y >= L::H + 20) continue;
       const bool f = i == _focus;
       if (!f && !labelled) {
@@ -355,15 +384,27 @@ public:
     size_t tn = 0;
     const field::TrailPt* tp = field::trail(tn);
     if (tn) {
+      // Only what was walked since the last look is worked out.
+      auto is = [](const field::TrailPt& a, const field::TrailPt& b) { return a.lat == b.lat && a.lon == b.lon; };
+      size_t had = _trail.size();
+      if (had > tn || (had && !is(tp[0], _trail0))) { _trail.clear(); had = 0; }                 // another walk
+      // A full trail loses its oldest points behind the start: so does this.
+      size_t gone = 0;
+      while (had && gone < had && !is(tp[had - 1 - gone], _trailEnd)) gone++;
+      if (gone == had) _trail.clear();
+      else if (gone) _trail.erase(_trail.begin() + 1, _trail.begin() + 1 + gone);
+      while (_trail.size() < tn) {
+        const field::TrailPt& q = tp[_trail.size()];
+        _trail.push_back({spotX((int32_t)lround(q.lon * 1e6)), spotY((int32_t)lround(q.lat * 1e6))});
+      }
+      _trail0 = tp[0]; _trailEnd = tp[tn - 1];
       int px = 0, py = 0;
       for (size_t i = 0; i < tn; i++) {
-        const int x = (int)lround(lon2x(tp[i].lon, _z) - left);
-        const int y = (int)lround(lat2y(tp[i].lat, _z) - top) + MAP_Y;
+        const int x = eye.scrX(_trail[i]), y = eye.scrY(_trail[i]);
         if (i) { g.drawLine(px, py, x, y, t.amber); g.drawLine(px, py + 1, x, y + 1, t.amber); }
         px = x; py = y;
       }
-      const int sx = (int)lround(lon2x(tp[0].lon, _z) - left);
-      const int sy = (int)lround(lat2y(tp[0].lat, _z) - top) + MAP_Y;
+      const int sx = eye.scrX(_trail[0]), sy = eye.scrY(_trail[0]);
       g.drawFastVLine(sx, sy - 14, 14, t.white);
       g.fillTriangle(sx, sy - 14, sx, sy - 7, sx + 9, sy - 10, t.green);
       g.fillCircle(sx, sy, 3, t.green);
@@ -371,8 +412,9 @@ public:
     // Me
     double la, lo;
     if (app::myPosition(la, lo)) {
-      const int x = (int)lround(lon2x(lo, _z) - left);
-      const int y = (int)lround(lat2y(la, _z) - top) + MAP_Y;
+      const int32_t laE6 = (int32_t)lround(la * 1e6), loE6 = (int32_t)lround(lo * 1e6);
+      if (laE6 != _meLat || loE6 != _meLon) { _meLat = laE6; _meLon = loE6; _me = {spotX(loE6), spotY(laE6)}; }
+      const int x = eye.scrX(_me), y = eye.scrY(_me);
       g.fillCircle(x, y, 7, t.white);
       g.fillCircle(x, y, 5, t.blue);
     }
@@ -439,6 +481,7 @@ private:
     const bool had = _focus >= 0 && _focus < (int)_nodes.size();
     if (had) memcpy(keep, _nodes[_focus].pub, sizeof(keep));
     _focus = -1;
+    const size_t about = _nodes.size() + 16;
     _nodes.clear();
     _collected = millis();
     if (!g_node) return;
@@ -448,7 +491,13 @@ private:
     ContactsIterator it = g_node->startContactsIterator();
     ContactInfo c;
     const NodeShow show = nodeShow();
-    while (it.hasNext(g_node, c)) {
+    const int32_t meLat = (int32_t)(mla * 1e6), meLon = (int32_t)(mlo * 1e6);
+    std::vector<MapNode> found;
+    found.reserve(about);
+    struct Key { float dist; uint16_t at; };
+    std::vector<Key> keys;
+    keys.reserve(about);
+    for (size_t slot = 0; it.hasNext(g_node, c); slot++) {
       if (!c.type || (!c.gps_lat && !c.gps_lon)) continue;
       const bool pinned = _pin[0] && !strcmp(c.name, _pin);
       if (!pinned && (show == SHOW_NONE || (show == SHOW_FAVS && !(c.flags & 1)))) continue;
@@ -456,16 +505,24 @@ private:
       memcpy(n.pub, c.id.pub_key, 32);
       strlcpy(n.name, c.name, sizeof(n.name));
       n.type = c.type;
-      n.lat = c.gps_lat / 1e6; n.lon = c.gps_lon / 1e6;
-      if (fabs(n.lat) > 85 || fabs(n.lon) > 180) continue;
-      n.dist = me ? app::quickKm((int32_t)(mla * 1e6), (int32_t)(mlo * 1e6), c.gps_lat, c.gps_lon) : -1.0f;
-      n.wx = lon2x(n.lon, 0); n.wy = lat2y(n.lat, 0);
-      _nodes.push_back(n);
+      n.lat = c.gps_lat; n.lon = c.gps_lon;
+      if (abs(n.lat) > 85000000 || abs(n.lon) > 180000000) continue;
+      n.dist = me ? app::quickKm(meLat, meLon, c.gps_lat, c.gps_lon) : -1.0f;
+      // How far down the map, kept from the last time for each contact: hardly any has moved.
+      if (slot >= _down.size()) _down.resize(slot + 32, Down{0, 0x80000000u});       // the equator's, as it happens right
+      if (_down[slot].lat != n.lat) _down[slot] = {n.lat, spotY(n.lat)};
+      n.at = {spotX(n.lon), _down[slot].y};
+      keys.push_back({n.dist, (uint16_t)found.size()});
+      found.push_back(n);
     }
-    std::sort(_nodes.begin(), _nodes.end(), [](const MapNode& a, const MapNode& b) {
+    // Nearest first, those without a distance last. Only the numbers are sorted, and each
+    // node is moved once.
+    std::sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) {
       if ((a.dist < 0) != (b.dist < 0)) return b.dist < 0;
-      return a.dist < b.dist;
+      return a.dist != b.dist ? a.dist < b.dist : a.at < b.at;
     });
+    _nodes.reserve(found.size());
+    for (const Key& k : keys) _nodes.push_back(found[k.at]);
     if (had)
       for (int i = 0; i < (int)_nodes.size(); i++)
         if (!memcmp(_nodes[i].pub, keep, sizeof(keep))) { _focus = i; break; }
@@ -490,14 +547,20 @@ private:
     }
     const int n = _nodes.size();
     _focus = _focus < 0 ? (d > 0 ? 0 : n - 1) : ((_focus + d) % n + n) % n;
-    _lat = _nodes[_focus].lat;
-    _lon = _nodes[_focus].lon;
+    _lat = _nodes[_focus].lat / 1e6;
+    _lon = _nodes[_focus].lon / 1e6;
     if (_z < 11) _z = 12;
     dirty = true;
   }
 
   TileCache* _cache;
   std::vector<MapNode> _nodes;
+  struct Down { int32_t lat; uint32_t y; };
+  std::vector<Down> _down;             // by contact slot: the latitude last seen there, and its Spot's y
+  std::vector<Spot> _trail;            // the breadcrumb trail's points
+  field::TrailPt _trail0 = {0, 0}, _trailEnd = {0, 0};     // its first and last, to tell what changed
+  int32_t _meLat = 0x7FFFFFFF, _meLon = 0;
+  Spot _me = {0, 0};
   double _lat = 0, _lon = 0;
   int _z = 12, _focus = -1;
   uint8_t _layer = 0;
