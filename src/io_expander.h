@@ -34,8 +34,13 @@ public:
 
     void digitalWrite(uint8_t pin, uint8_t level) {
         if (!_ok || pin > 15) return;
+        // The tune task switches the amp while the loop switches GPS or NFC: without a
+        // lock one could write back the other pin as it was.
+        static SemaphoreHandle_t mx = xSemaphoreCreateMutex();
+        xSemaphoreTake(mx, portMAX_DELAY);
         _setBit(_out, pin, level == HIGH);
         _write(pin < 8 ? REG_OUTPUT0 : REG_OUTPUT1, pin < 8 ? _out[0] : _out[1]);
+        xSemaphoreGive(mx);
     }
 
     // The chip's own output and direction registers, both ports (diagnostics).
