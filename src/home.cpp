@@ -85,6 +85,7 @@ public:
     s_carousel.rows(y0, y1);
     return true;
   }
+  void drawMoving(Canvas& g) override { s_carousel.drawInto(g, true); }
   void render(bool full) override {
     if (_wasOverlay) s_carousel.invalidate();     // overlay left debris: full repaint once
     else if (full) s_carousel.refresh();

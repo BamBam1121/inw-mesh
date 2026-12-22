@@ -1517,6 +1517,14 @@ static void usbCommands() {
       Serial.printf("[draw] theme %u, top '%s' lock=%d: draw %lums, send %lums\n", ui_settings.themeId,
                     g_screenTitle, nav.top() && nav.top()->isLock() ? 1 : 0, (unsigned long)c, (unsigned long)p);
       if (ui_settings.themeId != saved) { ui_settings.themeId = saved; app::applyTheme(); }
+      Serial.printf("[draw] slide: %lu pictures, %luus each\n", (unsigned long)nav.slideN, (unsigned long)(nav.slideN ? nav.slideUs / nav.slideN : 0));
+      nav.slideN = nav.slideUs = 0;
+      static uint16_t* tmp = (uint16_t*)heap_caps_malloc(L::W * flow::BAND * 2, MALLOC_CAP_INTERNAL);
+      if (tmp) {                                    // the colours behind it, without the send
+        const uint32_t u0 = micros();
+        for (int y = 0; y < L::H; y += flow::BAND) flow::band((const uint16_t*)nav.canvas().getBuffer(), L::W, L::H, y, min(flow::BAND, L::H - y), tmp);
+        Serial.printf("[draw] flow %luus a picture, %lu rounds so far\n", (unsigned long)(micros() - u0), (unsigned long)nav.flowRounds);
+      }
       nav.invalidate();
       continue;
     }

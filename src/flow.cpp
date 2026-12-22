@@ -1,3 +1,4 @@
+#pragma GCC optimize("O3")                // every pixel of every picture goes through here
 #include "flow.h"
 #include <math.h>
 #include <Preferences.h>
@@ -8,10 +9,10 @@
 namespace flow {
 namespace {
 
-constexpr int CELL = 8;                    // worked out every 8 pixels, blended between
-constexpr int MAX_COLS = 480 / CELL + 2;
+constexpr int CELL = 16;                    // worked out every 8 pixels, blended between
+constexpr int MAX_COLS = 480 / CELL + 3;
 constexpr int BLOBS = 4, RIPPLES = 4;
-constexpr float LOOP_MS = 26000.0f;        // once round: slow enough to be weather, not a screen saver
+constexpr float LOOP_MS = 11000.0f;        // once round: seen to move at a glance, never a rush
 
 struct Rgb { float r, g, b; };
 Rgb hex(uint32_t c) { return { (float)(c >> 16 & 255), (float)(c >> 8 & 255), (float)(c & 255) }; }
@@ -70,9 +71,9 @@ void step() {
   uint32_t dt = now - s_last;
   s_last = now;
   if (dt > 200) dt = 200;                  // back from a dark screen: on from where it was
-  // Left alone for a while it slows down, over a second or two, not at once.
+  // Left alone for a while it slows down a little, over a few seconds, not at once.
   const uint32_t idle = now - s_touchedAt;
-  const float pace = idle < 8000 ? 1.0f : idle > 12000 ? 0.45f : 1.0f - 0.55f * (idle - 8000) / 4000.0f;
+  const float pace = idle < 8000 ? 1.0f : idle > 12000 ? 0.7f : 1.0f - 0.3f * (idle - 8000) / 4000.0f;
   s_phase += dt * pace / LOOP_MS;
   if (s_phase >= 1) s_phase -= 1;
 }
@@ -80,14 +81,15 @@ void step() {
 // One row of cells at height y (pixels): the flow there, 8 bits and 8 of fraction.
 struct Cell { int32_t r, g, b; };
 struct Blob { float x, y, k; };
+constexpr float TOP = 65535 - 2048;
 
-void cells(Cell* out, int cols, int y, int w, int h, const Blob* bl, float tau) {
+void cells(Cell* out, int cols, int y, int w, int h, const Blob* bl, float tau, const float* bendY) {
   const uint32_t now = millis();
   const float inv = 1.0f / w, Y = y * inv + s_drift;
   const float bendX = 0.10f * sinf(5.2f * Y + tau) + 0.05f * sinf(9.0f * Y - 2 * tau + 1);
   for (int c = 0; c < cols; c++) {
     const float px = (float)(c * CELL), X = px * inv;
-    const float u = X + bendX, v = Y + 0.09f * sinf(4.6f * X - tau) + 0.05f * cosf(8.0f * X + tau + 2);
+    const float u = X + bendX, v = Y + bendY[c];
     Rgb o = s_bg;
     for (int i = 0; i < BLOBS; i++) {
       const float dx = u - bl[i].x, dy = v - bl[i].y;
@@ -108,7 +110,8 @@ void cells(Cell* out, int cols, int y, int w, int h, const Blob* bl, float tau) 
       o = { min(255.0f, o.r * m + glow * 0.30f * s_blob[0].r), min(255.0f, o.g * m + glow * 0.30f * s_blob[0].g),
             min(255.0f, o.b * m + glow * 0.30f * s_blob[0].b) };
     }
-    out[c] = { (int32_t)(o.r * 256), (int32_t)(o.g * 256), (int32_t)(o.b * 256) };
+    // Kept a dither step under full, so the pixel loop has nothing to clip.
+    out[c] = { (int32_t)min(o.r * 256, TOP), (int32_t)min(o.g * 256, TOP), (int32_t)min(o.b * 256, TOP) };
   }
 }
 
@@ -116,12 +119,11 @@ void cells(Cell* out, int cols, int y, int w, int h, const Blob* bl, float tau) 
 // every one of them otherwise. In 1/256 of a colour step of 8.
 const uint16_t BAYER[4][4] = { { 0, 1024, 256, 1280 }, { 1536, 512, 1792, 768 }, { 384, 1408, 128, 1152 }, { 1920, 896, 1664, 640 } };
 
-inline uint16_t pack(int32_t r, int32_t g, int32_t b, uint16_t d) {
-  r += d; g += d >> 1; b += d;
-  if (r > 65535) r = 65535;
-  if (g > 65535) g = 65535;
-  if (b > 65535) b = 65535;
-  return swap16((uint16_t)((r >> 11) << 11 | (g >> 10) << 5 | b >> 11));
+// It runs for every pixel of every picture: no branches, and the bytes put the panel's way
+// round as the colour is made.
+inline __attribute__((always_inline)) uint16_t pack(int32_t r, int32_t g, int32_t b, uint16_t d) {
+  const uint32_t v = ((uint32_t)(r + d) & 0xF800) | ((uint32_t)(g + (d >> 1)) >> 5 & 0x07E0) | (uint32_t)(b + d) >> 11;
+  return (uint16_t)(v << 8 | v >> 8);
 }
 
 } // namespace
@@ -195,31 +197,38 @@ void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out) {
     { 0.10f + 0.12f * sinf(tau + 3), wrap(0.62f + 0.10f * cosf(tau + 1)), 1.6f / (0.32f * 0.32f) },
   };
   static Cell line[2][MAX_COLS];
+  static float bendY[MAX_COLS];
   const int cols = min(w / CELL + 2, MAX_COLS);
+  for (int c = 0; c < cols; c++) {
+    const float X = (float)(c * CELL) / w;
+    bendY[c] = 0.09f * sinf(4.6f * X - tau) + 0.05f * cosf(8.0f * X + tau + 2);
+  }
   Cell *a = line[0], *b = line[1];
   int cy = -1;
+  const uint16_t key = s_key, focusKey = s_focusKey;
   const int32_t fr = (int32_t)(s_focus.r * 256), fg = (int32_t)(s_focus.g * 256), fb = (int32_t)(s_focus.b * 256);
   for (int j = 0; j < rows; j++) {
     const int y = y0 + j, c0 = y / CELL, f = y % CELL;
     if (c0 != cy) {
-      if (cy >= 0 && c0 == cy + 1) { Cell* t = a; a = b; b = t; }
-      else cells(a, cols, c0 * CELL, w, h, bl, tau);
-      cells(b, cols, (c0 + 1) * CELL, w, h, bl, tau);
+      if (cy >= 0) { Cell* t = a; a = b; b = t; }
+      else cells(a, cols, c0 * CELL, w, h, bl, tau, bendY);
+      cells(b, cols, (c0 + 1) * CELL, w, h, bl, tau, bendY);
       cy = c0;
     }
     const uint16_t* s = src + (size_t)y * w;
     uint16_t* d = out + (size_t)j * w;
     const uint16_t* by = BAYER[y & 3];
-    for (int c = 0; c * CELL < w; c++) {
-      auto at = [&](int32_t p, int32_t q) { return p + (q - p) * f / CELL; };
-      int32_t r = at(a[c].r, b[c].r), g = at(a[c].g, b[c].g), u = at(a[c].b, b[c].b);
-      const int32_t dr = (at(a[c + 1].r, b[c + 1].r) - r) / CELL, dg = (at(a[c + 1].g, b[c + 1].g) - g) / CELL, du = (at(a[c + 1].b, b[c + 1].b) - u) / CELL;
-      const int end = min(w, (c + 1) * CELL);
-      for (int x = c * CELL; x < end; x++, r += dr, g += dg, u += du) {
-        const uint16_t p = s[x];
-        if (p == s_key) d[x] = pack(r, g, u, by[x & 3]);
-        else if (p == s_focusKey) d[x] = pack(fr + (r - fr) * 5 / 16, fg + (g - fg) * 5 / 16, fb + (u - fb) * 5 / 16, by[x & 3]);
-        else d[x] = p;
+    int32_t r1 = a[0].r + (b[0].r - a[0].r) * f / CELL, g1 = a[0].g + (b[0].g - a[0].g) * f / CELL, u1 = a[0].b + (b[0].b - a[0].b) * f / CELL;
+    for (int c = 0, x = 0; x < w; c++) {
+      int32_t r = r1, g = g1, u = u1;
+      const Cell &p = a[c + 1], &q = b[c + 1];
+      r1 = p.r + (q.r - p.r) * f / CELL; g1 = p.g + (q.g - p.g) * f / CELL; u1 = p.b + (q.b - p.b) * f / CELL;
+      const int32_t dr = (r1 - r) / CELL, dg = (g1 - g) / CELL, du = (u1 - u) / CELL;
+      for (const int end = min(w, x + CELL); x < end; x++, r += dr, g += dg, u += du) {
+        const uint16_t v = s[x];
+        if (v == key) d[x] = pack(r, g, u, by[x & 3]);
+        else if (v == focusKey) d[x] = pack(fr + (r - fr) * 5 / 16, fg + (g - fg) * 5 / 16, fb + (u - fb) * 5 / 16, by[x & 3]);
+        else d[x] = v;
       }
     }
   }

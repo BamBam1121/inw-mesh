@@ -548,24 +548,17 @@ void Nav::begin(LGFX* d, Theme* t) {
 
 // Rows of the finished picture, with the theme's colours behind them (flow.h).
 void Nav::sendBand(int y, int rows, int dx) {
-  flow::band((const uint16_t*)_canvas.getBuffer(), L::W, L::H, y, rows, _band);
-  _d->pushImage(dx, y, L::W, rows, (lgfx::swap565_t*)_band);
+  uint16_t* b = _band + (_bandI ^= 1) * L::W * flow::BAND;
+  flow::band((const uint16_t*)_canvas.getBuffer(), L::W, L::H, y, rows, b);
+  _d->pushImageDMA(dx, y, L::W, rows, (lgfx::swap565_t*)b);    // waits for the one before
 }
 
 // The finished picture to the panel.
 void Nav::sendCanvas(int dx) {
   View* v = top();
-  if (!_band) _band = (uint16_t*)heap_caps_malloc((size_t)L::W * flow::BAND * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-  const bool was = _sentFlows;
+  if (!_band) _band = (uint16_t*)heap_caps_malloc((size_t)L::W * flow::BAND * 2 * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
   _sentFlows = _band && v && v->flows() && flow::wanted();
   if (!_sentFlows) { _canvas.pushSprite(_d, dx, 0); return; }
-  int y0, y1;
-  if (was && !dx && !_whole && !overlayActive() && v->movingRows(y0, y1)) {
-    _d->startWrite();
-    for (int y = y0; y < y1; y += flow::BAND) sendBand(y, min(flow::BAND, y1 - y), 0);
-    _d->endWrite();
-    return;
-  }
   _d->startWrite();
   _d->pushImage(dx, 0, L::W, L::STATUS_H, (lgfx::swap565_t*)_canvas.getBuffer());   // the bar stays plain
   for (int y = L::STATUS_H; y < L::H; y += flow::BAND) sendBand(y, min(flow::BAND, L::H - y), dx);
@@ -583,10 +576,14 @@ void Nav::flowTick() {
     if (millis() - _flowAt < flow::sweepMs()) return;
     _flowAt = millis();
   }
-  const int rows = min(flow::BAND, L::H - _flowY);
-  sendBand(_flowY, rows, 0);
-  _flowY += rows;
-  if (_flowY >= L::H) _flowY = L::STATUS_H;
+  _d->startWrite();
+  for (int i = 0; i < 2 && _flowY < L::H; i++) {
+    const int rows = min(flow::BAND, L::H - _flowY);
+    sendBand(_flowY, rows, 0);
+    _flowY += rows;
+  }
+  _d->endWrite();
+  if (_flowY >= L::H) { _flowY = L::STATUS_H; flowRounds++; }
 }
 
 // Every change of screen is animated (fx::transition): save what's showing now, and
@@ -771,6 +768,19 @@ void Nav::draw() {
     _statusDirty = false;
     return;
   }
+  // Only some rows moving (the cards on the home screen): only they are drawn and sent.
+  // Not over a toast or banner, or just after one: those rows need clearing.
+  int y0, y1;
+  if (_sentFlows && !_laid && !_statusDirty && !overlayActive() && flow::wanted() && v->movingRows(y0, y1)) {
+    const uint32_t us = micros();
+    v->drawMoving(_canvas);
+    _d->startWrite();
+    for (int y = y0; y < y1; y += flow::BAND) sendBand(y, min(flow::BAND, y1 - y), 0);
+    _d->endWrite();
+    slideN++; slideUs += micros() - us;
+    v->dirty = false;
+    return;
+  }
   _canvas.fillScreen(_t->bg);
   if (!v->isLock()) drawStatusBar(_canvas, *_t);
   v->draw(_canvas);
@@ -778,9 +788,7 @@ void Nav::draw() {
   fx::draw(_canvas);
   const int sx = fx::shakeX();                        // a failed send shakes the screen
   if (sx) _d->fillRect(sx > 0 ? 0 : L::W + sx, 0, abs(sx), L::H, _t->bg);
-  static bool laid = false;                          // a toast or banner that has just gone leaves its rows to clear
-  _whole = _statusDirty || laid;
-  laid = overlayActive() || sx;
+  _laid = overlayActive() || sx;
   sendCanvas(sx);
   v->dirty = false;
   _statusDirty = false;

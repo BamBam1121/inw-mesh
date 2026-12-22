@@ -48,7 +48,11 @@ public:
 
     void tick() {
         if (fabsf(_offset) < 0.01f) { if (_offset != 0) { _offset = 0; _dirty = true; } return; }
-        _offset *= 0.72f;            // ease out, settles in about six frames
+        // Ease out by the clock, at the pace it had at 30 ms a frame: a slower picture
+        // makes the slide coarser, never longer.
+        const uint32_t now = millis(), dt = now - _tickAt;
+        _tickAt = now;
+        _offset *= powf(0.72f, (dt > 60 ? 30 : dt) / 30.0f);
         _dirty = true;
     }
 
@@ -74,16 +78,17 @@ public:
         _chrome = false;
         if (full) { pushChrome(); }
         else if (chrome) { pushChrome(); }   // no clear: no flash
-        renderBand();
+        renderBand(_fb);
         _fb.pushSprite(_d, 0, BAND_TOP);   // band only: fits inside one refresh
     }
 
     // Same frame composed into another surface (used while an overlay is up).
-    void drawInto(lgfx::LovyanGFX& dst) {
+    // The cards are drawn in its own rows, not copied there; cardsOnly: the rest is as it was.
+    void drawInto(lgfx::LGFX_Sprite& dst, bool cardsOnly = false) {
         if (!_count) return;
-        renderBand();
-        _fb.pushSprite(&dst, 0, BAND_TOP);
-        drawFooter(dst);
+        _in.setBuffer((uint16_t*)dst.getBuffer() + BAND_TOP * dst.width(), dst.width(), BAND_H, 16);
+        renderBand(_in);
+        if (!cardsOnly) drawFooter(dst);
         _dirty = false;
     }
 
@@ -91,8 +96,7 @@ public:
     const char* (*footer)() = nullptr;
 
 private:
-    void renderBand() {
-        auto& d = _fb;
+    void renderBand(lgfx::LGFX_Sprite& d) {
         d.fillScreen(_t->bg);
         d.setFont(&fonts::Font2);
         // Far cards first. Painting near to far clips the focused card's border.
@@ -101,7 +105,7 @@ private:
         for (uint8_t i = 0; i < n; i++)
             for (uint8_t j = i + 1; j < n; j++)
                 if (dist(order[j]) > dist(order[i])) { const int8_t s = order[i]; order[i] = order[j]; order[j] = s; }
-        for (uint8_t i = 0; i < n; i++) card(order[i]);
+        for (uint8_t i = 0; i < n; i++) card(d, order[i]);
     }
 
     void pushChrome() {
@@ -172,8 +176,8 @@ private:
         }
     }
 
-    void card(int8_t k) {
-        auto& d = _fb; const Theme& t = *_t;
+    void card(lgfx::LGFX_Sprite& d, int8_t k) {
+        const Theme& t = *_t;
         const float pos = (float)k - _offset;
         const float near = fminf(fabsf(pos), 2.0f);
         const int cx = (int)lroundf(d.width() / 2.0f + pos * PITCH);
@@ -205,7 +209,8 @@ private:
     }
 
     LGFX*  _d = nullptr;
-    lgfx::LGFX_Sprite _fb, _bar, _foot;
+    lgfx::LGFX_Sprite _fb, _bar, _foot, _in;
+    uint32_t _tickAt = 0;
     Theme* _t = nullptr;
     const CarouselItem* _items = nullptr;
     uint8_t _count = 0, _index = 0;

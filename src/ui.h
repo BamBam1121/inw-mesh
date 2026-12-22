@@ -51,6 +51,7 @@ public:
   virtual bool flows() { return !isLock() && !customRender(); }
   // True: since its last picture only these rows have changed.
   virtual bool movingRows(int& y0, int& y1) { return false; }
+  virtual void drawMoving(Canvas& g) { draw(g); }        // just those, over its last picture
   virtual bool wantsAllKeys() { return false; }  // don't treat letters as shortcuts
   bool dirty = true;
 };
@@ -86,6 +87,8 @@ public:
   void compose(bool overlays = true);
 
   Canvas& canvas() { return _canvas; }
+  uint32_t slideN = 0, slideUs = 0;              // pictures of only the moving rows, and the time they took
+  uint32_t flowRounds = 0;                       // times the colours have gone on by themselves
   LGFX* display() { return _d; }
   Theme& theme() { return *_t; }
   // Overlays (toast, banner) painted on top of whatever the view drew.
@@ -111,8 +114,9 @@ private:
   void sendCanvas(int dx = 0);
   void flowTick();
   void sendBand(int y, int rows, int dx);
-  uint16_t* _band = nullptr;
-  bool _whole = true;                            // more than the view itself has changed
+  uint16_t* _band = nullptr;                     // two of them: one is on its way out while the next is made
+  uint8_t _bandI = 0;
+  bool _laid = false;                            // a toast, banner or shake was in the last picture
   bool _sentFlows = false, _oldFlows = false;    // the last picture sent, and the one a change starts from, had them
   int _flowY = 0;                                // the next rows whose colours go on
   uint32_t _flowAt = 0;                          // when this round of them began
