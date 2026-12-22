@@ -4,6 +4,7 @@
 #include <math.h>
 #include "app.h"
 #include "battery.h"
+#include "backlight.h"   // dimmer
 #include "netwifi.h"
 #include "node.h"
 #include "settings.h"
@@ -130,8 +131,9 @@ const char* chargeStatus() {
 // On, or turned off by hand while low, is kept across restarts (GitHub #17): it lived
 // only in RAM, so a restart ended the saver and everything it had off came back on.
 // Its own key, not a UiSettings field: the three boards' settings differ in layout.
+static bool s_auto = false;            // this saver switched itself on
 static void keepSaver() {
-  const uint8_t v = s_saver ? 1 : s_dismissed ? 2 : 0;
+  const uint8_t v = s_saver ? (s_auto ? 3 : 1) : s_dismissed ? 2 : 0;
   Preferences p;
   if (!p.begin("inw-power", false)) return;
   if (p.getUChar("saver", 0) != v) p.putUChar("saver", v);
@@ -145,10 +147,12 @@ static bool s_wifiHeld = false;
 bool wifiMustWait() {
   s_wifiHeld = battery.present() && battery.hasReading() && battery.millivolts() < 3300;
   if (s_wifiHeld) logs.add(LOG_WARN, "wifi waits: battery at %umV", battery.millivolts());
+  if (s_wifiHeld && millis() > 15000 && !dimmer.asleep()) nav.toast("battery too low for wi-fi: it starts once charged", 4000);
   return s_wifiHeld;
 }
 static void wifiHeldTick() {
   if (!s_wifiHeld || battery.millivolts() < 3400) return;
+  if (dimmer.asleep() && !battery.pluggedIn()) return;   // Wi-Fi rests in the dark (main.cpp)
   s_wifiHeld = false;
   if (ui_settings.wifiOn && !s_saver) wifi::setEnabled(true);   // saver on: exitSaver() starts it
 }
@@ -156,6 +160,7 @@ static void wifiHeldTick() {
 static void enterSaver(bool automatic, bool atBoot = false) {
   if (s_saver) return;
   s_saver = true;
+  s_auto = automatic;
   s_wifiWas = wifi::enabled() || ui_settings.wifiOn;   // at boot it is wanted but not started yet
   s_bleWas = bleEnabled();
   if (wifi::enabled()) wifi::setEnabled(false);
@@ -190,7 +195,12 @@ void restoreSaver() {
   const uint8_t v = p.getUChar("saver", 0);
   p.end();
   if (v == 2) s_dismissed = true;
-  if (v == 1 && !(battery.pluggedIn() && battery.percent() >= 80)) enterSaver(false, true);
+  // Charged while it was off: one that switched itself on is over once the battery is
+  // back above where it starts. One turned on by hand stays, except on the charger at 80%.
+  const uint8_t pct = battery.percent();
+  const bool over = v == 3 ? pct > ui_settings.saverPct + 5 : battery.pluggedIn() && pct >= 80;
+  if ((v == 1 || v == 3) && !over) enterSaver(v == 3, true);
+  keepSaver();                                // one that ended here must not come back later
 }
 
 void setSaver(bool on) {

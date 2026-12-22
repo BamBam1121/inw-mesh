@@ -47,10 +47,10 @@ void UiSettings::load() {
   if (p.getUChar("ver", 0) == VERSION && len > 0 && len <= 4096) {
     uint8_t* buf = (uint8_t*)malloc(len);
     if (buf) {
-      p.getBytes("blob", buf, len);
-      adopt(this, buf, len);
+      const bool ok = p.getBytes("blob", buf, len) == len;   // a failed read leaves the flash copy to stand in
+      if (ok) adopt(this, buf, len);
       free(buf);
-      s_fromNvs = true;
+      s_fromNvs = ok;
     }
   }
   p.end();
@@ -58,7 +58,11 @@ void UiSettings::load() {
 
 void UiSettings::save() {
   Preferences p;
-  if (!p.begin("inw-ui", false)) return;
+  if (!p.begin("inw-ui", false)) {
+    logs.add(LOG_WARN, "settings not saved to nvs (won't open)");
+    saveMirror();
+    return;
+  }
   p.putUChar("ver", VERSION);
   // A blob that won't write (a full or damaged NVS) would bring back defaults - and
   // the first-start setup - at every start, with nothing to say why. Say it.

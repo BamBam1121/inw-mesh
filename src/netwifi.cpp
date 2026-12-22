@@ -159,11 +159,12 @@ static void connectNext() {
 void begin() {
   load();
   WiFi.onEvent(onEvent);
-  if (ui_settings.wifiOn && !power::saver() && !power::wifiMustWait()) setEnabled(true);
+  if (ui_settings.wifiOn && !power::saver()) setEnabled(true);
 }
 
 void setEnabled(bool on) {
   if (on == s_on) return;
+  if (on && power::wifiMustWait()) return;   // battery too flat: power.cpp starts it once it can
   s_on = on;
   s_misses = 0;                          // a fresh start: try straight away again
   if (on) {
@@ -295,6 +296,7 @@ void save(const char* ss, const char* pass) {
   strlcpy(s_saved[slot].pass, pass, sizeof(s_saved[slot].pass));
   store();
   if (!s_on) { ui_settings.wifiOn = true; ui_settings.save(); setEnabled(true); }
+  if (!s_on) return;                            // held back: saved, and joined when it starts
   s_result[slot] = J_NONE;
   s_misses = 0;
   s_scanning = s_scanWanted = false;            // the join goes first
@@ -317,6 +319,7 @@ void forget(uint8_t i) {
 
 void startScan() {
   if (!s_on) setEnabled(true);
+  if (!s_on) { s_scanning = s_scanWanted = false; s_scanResults = 0; return; }   // held back
   s_scanResults = -1;
   s_scanning = s_scanWanted = true;
   s_scanAt = millis();
