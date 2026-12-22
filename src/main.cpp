@@ -53,6 +53,7 @@
 #include "regions.h"
 #include "archive.h"
 #include "node.h"
+#include "hold_erase.h"
 #include "history.h"
 #include "dataio.h"
 #include "fieldtools.h"
@@ -598,6 +599,7 @@ void app::keysPump() {
     s_keyHead = next;
   }
 }
+static HoldErase s_holdErase;             // backspace held down
 static bool nextKey(KeyEvent& ev) {
   if (s_keyTail != s_keyHead) { ev = s_keyq[s_keyTail]; s_keyTail = (uint8_t)((s_keyTail + 1) % 24); return true; }
   return keyboard.read(ev);
@@ -2545,7 +2547,7 @@ void loop() {
       if (detents) nav.rotate(detents);
       if (press) nav.press();
       for (uint8_t i = 0; i < nchars; i++) {
-        if (chars[i] == '\b') { nav.backspace(); continue; }
+        if (chars[i] == '\b') { s_holdErase.pressed(nav.top()); nav.backspace(); continue; }
         View* v = nav.top();
         if (chars[i] == '\n' && v && !v->wantsAllKeys() && !v->isHome() && !v->isLock()) nav.press();
         else nav.key(chars[i]);
@@ -2554,6 +2556,8 @@ void loop() {
         Serial.printf("[W] input slow: %s on '%s' took %lums\n", what, before, (unsigned long)(millis() - tIn));
     }
   }
+  // Held, it goes on erasing what is typed.
+  if (s_holdErase.tick(!dimmer.asleep() && keyboard.backHeld())) dimmer.note();
 
   // Held up to be read (motion.h): the screen stays on as if a key were pressed - up
   // to 5 minutes past the last key or raise, a minute on the lock face - so a pocket

@@ -403,11 +403,15 @@ void inwStoreTick() {
 // field reads from memory: 1093 contacts are ~13,000 reads, each a trip through
 // SPIFFS, which made loading contacts a large part of the boot. If PSRAM is
 // short it falls back to reading the file directly, exactly as before.
+uint8_t* storeSlurp(const char* path, size_t& len);      // src/dataio.cpp
 struct InwReadFile {
   File f;
   uint8_t* buf = nullptr;
   size_t len = 0, pos = 0;
-  explicit InwReadFile(File file) : f(file) {
+  template <class Open> InwReadFile(const char* path, Open open) {
+    buf = storeSlurp(path, len);                  // one scan of the store, not two
+    if (buf) return;
+    f = open();
     if (!f) return;
     len = f.size();
     buf = len ? (uint8_t*)ps_malloc(len) : nullptr;
@@ -488,7 +492,7 @@ def patch_load(src):
     old_open = 'File file = openRead(_getContactsChannelsFS(), "/contacts3");'
     if body.count(old_loop) != 1 or body.count(old_eof) != 1 or body.count(old_open) != 1:
         raise SystemExit("patch_meshcore.py: DataStore::loadContacts changed upstream, patch did not apply")
-    body = body.replace(old_open, 'InwReadFile file(openRead(_getContactsChannelsFS(), "/contacts3"));')
+    body = body.replace(old_open, 'InwReadFile file("/contacts3", [&] { return openRead(_getContactsChannelsFS(), "/contacts3"); });')
     body = body.replace(old_loop,
                         "      bool full = false;\n"
                         "      uint8_t inw_retries = 0;\n"

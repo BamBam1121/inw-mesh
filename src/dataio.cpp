@@ -1,4 +1,6 @@
 #include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include "dataio.h"
 #include <SD.h>
@@ -18,6 +20,7 @@ extern "C" {
 #include <nvs_flash.h>
 #include <helpers/IdentityStore.h>
 #include "board_pins.h"
+#include "app.h"
 #include "node.h"
 #include "settings.h"
 #include "logstore.h"
@@ -704,13 +707,26 @@ void keepEssentials() {
 // takes it as done, so what changed stayed in memory only until the next change. Said in
 // the log, and tried again after 3 minutes.
 static uint8_t s_failed = 0;             // 1 contacts, 2 channels, 4 settings
+static uint8_t s_failCount = 0;
+static bool s_failTell = false;
 static uint32_t s_saveFailedAt = 0;
 void inwStoreFailed(const char* path) {
   logs.add(LOG_WARN, "not saved: %s, trying again", path);
   const uint8_t bit = !strcmp(path, "/contacts3") ? 1 : !strcmp(path, "/channels2") ? 2 : !strcmp(path, "/prefs.json") ? 4 : 0;
-  if (bit) { s_failed |= bit; s_saveFailedAt = millis(); }
+  if (!bit) return;
+  s_failed |= bit;
+  s_saveFailedAt = millis();
+  // Once is tried again without a word. Twice, and whoever carries it should know: a pager
+  // went on for days with its contacts not being saved, and only the log said so.
+  if (s_failCount < 255) s_failCount++;
+  if (s_failCount >= 2) s_failTell = true;
 }
 static void retryFailedSaves() {
+  if (s_failTell && app::animationsOk()) {     // the screen is on
+    s_failTell = false;
+    nav.toast(s_failed & 1 ? "contacts could not be saved: storage is full" : s_failed & 2 ? "channels could not be saved: storage is full"
+                                                                            : "settings could not be saved: storage is full", 6000);
+  }
   if (!s_failed || !g_node || millis() - s_saveFailedAt < 180000) return;
   const uint8_t f = s_failed;
   s_failed = 0;
@@ -762,6 +778,29 @@ static bool restoreFromKeep(const char* key, const char* path) {
   }
   p.end();
   return ok;
+}
+
+uint8_t* storeSlurp(const char* path, size_t& len) {
+  len = 0;
+#if ARDUINO_ARCH_ESP32 && !defined(INW_SIM)
+  char full[80];
+  snprintf(full, sizeof(full), "%s%s", "/spiffs", path);
+  const int fd = ::open(full, O_RDONLY);
+  if (fd < 0) return nullptr;
+  struct stat st;
+  const size_t n = fstat(fd, &st) == 0 && st.st_size > 0 ? (size_t)st.st_size : 0;
+  uint8_t* b = n ? (uint8_t*)ps_malloc(n) : nullptr;
+  size_t got = 0;
+  while (b && got < n) {
+    const ssize_t r = ::read(fd, b + got, min(n - got, (size_t)16384));
+    if (r <= 0) break;
+    got += r;
+  }
+  ::close(fd);
+  if (b && got == n) { len = n; return b; }
+  free(b);
+#endif
+  return nullptr;
 }
 
 // Two records with the same secret are the same channel, whatever they're
@@ -1204,6 +1243,7 @@ void storeReport() {
 // the store: coming back restored the channels as they were at that start.
 void inwStoreSaved(const char* path, size_t bytes) {
   if (!strcmp(path, "/channels2") || !strcmp(path, "/prefs.json") || !strncmp(path, "/identity/", 10)) s_keepDue = true;
+  s_failCount = 0;
   if (strcmp(path, "/contacts3") != 0) return;
   static long last = -1;
   const long n = (long)(bytes / CONTACT_REC);

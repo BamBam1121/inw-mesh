@@ -53,6 +53,7 @@ public:
     if ((uint8_t)c < 0x20 || _filter.length() >= 16) return;
     _filter += c; _focus = 2; rebuild(); dirty = true;
   }
+  const char* typed(int& before) override { before = _filter.length(); return _filter.c_str(); }
   bool backspace() override {
     if (!_filter.length()) return false;
     _filter.remove(_filter.length() - 1); rebuild(); dirty = true;
@@ -195,6 +196,7 @@ public:
     if (c == '\n') { run(); return; }
     if ((uint8_t)c >= 0x20 && _cmd.length() < 60) { _cmd += c; dirty = true; }
   }
+  const char* typed(int& before) override { before = _cmd.length(); return _cmd.c_str(); }
   bool backspace() override {
     if (!_cmd.length()) return false;
     _cmd.remove(_cmd.length() - 1); dirty = true; return true;

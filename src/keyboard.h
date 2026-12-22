@@ -51,6 +51,7 @@ public:
 
         // Update modifiers before resolving the character. Orange (Alt) is a hold
         // for the symbol/number layer; Caps is a lock that toggles on each press.
+        _back = ev.index == KEY_IDX_BACKSPACE && ev.pressed;   // any other key ends the hold
         if (ev.index == KEY_IDX_ALT)  _symbol = ev.pressed;
         if (ev.index == KEY_IDX_CAPS && ev.pressed) _caps = !_caps;
 
@@ -61,6 +62,7 @@ public:
     // True while Orange (Alt) is held, this board's symbol shift.
     bool symbolHeld() const { return _symbol; }
     bool capsOn() const { return _caps; }
+    bool backHeld() const { return _back; }       // backspace is down (hold_erase.h)
     bool ok() const { return _ok; }
 
     void setBacklight(uint8_t duty) { analogWrite(PIN_KB_BL, duty); }
@@ -108,4 +110,5 @@ private:
     bool     _ok = false;
     bool     _symbol = false;
     bool     _caps = false;
+    bool     _back = false;
 };

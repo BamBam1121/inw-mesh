@@ -132,6 +132,7 @@ public:
     dirty = true;
   }
 
+  const char* typed(int& before) override { before = cursorAt(); return _sel >= 0 ? nullptr : _compose.c_str(); }
   bool backspace() override {
     if (_sel >= 0) { _sel = -1; dirty = true; return true; }
     if (!_compose.length()) return false;
@@ -874,6 +875,7 @@ public:
     if ((uint8_t)c < 0x20 || _filter.length() >= 16) return;
     _filter += c; _focus = 0; rebuild(); dirty = true;
   }
+  const char* typed(int& before) override { before = _filter.length(); return _filter.c_str(); }
   bool backspace() override {
     if (!_filter.length()) return false;
     _filter.remove(_filter.length() - 1); _focus = 0; rebuild(); dirty = true;

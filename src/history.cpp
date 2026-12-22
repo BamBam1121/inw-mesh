@@ -1,3 +1,4 @@
+#include "store_reader.h"
 #include "history.h"
 #include "archive.h"
 #include "logstore.h"
@@ -71,7 +72,7 @@ void History::writeStatus(const HistMsg& m) {
 }
 
 void History::loadLog() {
-  File f = SPIFFS.open(LOG_PATH, FILE_READ);
+  StoreReader f(LOG_PATH);
   if (!f) return;
   const size_t fileSize = f.size();
   size_t good = 0;                 // end of the last whole record
@@ -380,7 +381,7 @@ void History::saveRegions() {
 
 void History::loadRegions() {
   if (!_rgn) return;
-  File f = SPIFFS.open(REGION_PATH, FILE_READ);
+  StoreReader f(REGION_PATH);
   if (!f) return;
   uint8_t hd[5];
   char name[REGION_LEN];
@@ -398,14 +399,14 @@ void History::loadRegions() {
 
 void History::loadRoutes() {
   if (!_routes) return;
-  File f = SPIFFS.open(ROUTE_PATH, FILE_READ);
+  StoreReader f(ROUTE_PATH);
   if (!f) return;
   uint8_t hd[6], h[Route::MAX * 3];
   while (f.read(hd, 6) == 6) {
     uint32_t id;
     memcpy(&id, hd, 4);
     const uint8_t sz = hd[4], n = hd[5];
-    if (sz < 1 || sz > 3 || n > Route::MAX || f.read(h, n * sz) != (int)(n * sz)) break;
+    if (sz < 1 || sz > 3 || n > Route::MAX || f.read(h, n * sz) != (size_t)(n * sz)) break;
     HistMsg* m = find(id);
     if (!m) continue;
     Route* r = routeOf(m);
@@ -548,7 +549,7 @@ void History::saveReads() {
 }
 
 void History::loadReads() {
-  File f = SPIFFS.open(READS_PATH, FILE_READ);
+  StoreReader f(READS_PATH);
   if (!f) return;
   _readCount = (uint8_t)min<size_t>(f.size() / sizeof(ReadMark), READ_MAX);
   f.read((uint8_t*)_reads, sizeof(ReadMark) * _readCount);

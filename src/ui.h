@@ -31,6 +31,9 @@ public:
   virtual void press() {}
   // Backspace. Return true if handled (e.g. deleted a character); false pops.
   virtual bool backspace() { return false; }
+  // The text being typed here and how much of it is before the cursor, for a held
+  // backspace (hold_erase.h). nullptr: none.
+  virtual const char* typed(int& before) { return nullptr; }
   virtual void key(char c) {}
   // Move the text cursor `steps` characters (negative: left). firstOfHold: the start of
   // a hold-space-and-turn, whose space press typed a space to take back. False when
@@ -193,6 +196,7 @@ public:
   void draw(Canvas& g) override;
   void key(char c) override;
   bool backspace() override;
+  const char* typed(int& before) override { before = _buf.length(); return _buf.c_str(); }
   void press() override { commit(); }
   void rotate(int) override;
   void tick() override;
