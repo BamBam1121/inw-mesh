@@ -1256,7 +1256,17 @@ static constexpr int TILE_N = sizeof(TILES) / sizeof(TILES[0]);
 
 class SettingsGrid : public View {
 public:
-  void rotate(int d) override { _f = ((_f + d) % TILE_N + TILE_N) % TILE_N; dirty = true; }
+  void rotate(int d) override { _f = ((_f + d) % TILE_N + TILE_N) % TILE_N; if (!onPage()) dirty = true; }
+  // The highlight on another tile of the page: the rows of those two, and "3/18".
+  int slideRows(int (&y)[4]) override {
+    if (_f == _drawn) return 0;
+    const int a = min(_f, _drawn) / COLS, b = max(_f, _drawn) / COLS;
+    _drawn = _f;
+    y[0] = rowY(a); y[1] = min(rowY(b) + TH, (int)L::H);
+    y[2] = L::HEAD_Y; y[3] = L::BODY_Y;
+    return 2;
+  }
+  void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; _hi = y1; draw(g); _lo = 0; _hi = L::H; }
   void press() override {
     // Without a running node only the device-side sections make sense.
     static const bool NEEDS_NODE[TILE_N] = {1,1,1,1,1,0,0,0,0,0,0,0,0,1,1,0,0,0};
@@ -1267,7 +1277,7 @@ public:
     const char lc = tolower(c);
     for (int k = 1; k <= TILE_N; k++) {
       const int i = (_f + k) % TILE_N;
-      if (tolower(TILES[i].label[0]) == lc) { _f = i; dirty = true; return; }
+      if (tolower(TILES[i].label[0]) == lc) { rotate(i - _f); return; }
     }
   }
   void tick() override { if (millis() - _last > 2000) { _last = millis(); dirty = true; } }
@@ -1275,16 +1285,19 @@ public:
     const Theme& t = nav.theme();
     char pos[12];
     snprintf(pos, sizeof(pos), "%d/%d", _f + 1, TILE_N);
-    drawHeader(g, "Settings", pos);
-    const int cols = 2, tw = 230, th = 52, gap = 6, rows = 3;
+    g.setFont(&fonts::Font2);
+    if (_lo < L::BODY_Y) drawHeader(g, "Settings", pos);
+    const int cols = COLS, tw = 230, th = TH, gap = GAP, rows = ROWS;
     const int row = _f / cols;
     if (row < _top) _top = row;
     if (row >= _top + rows) _top = row - rows + 1;
+    if (_lo <= 0) _drawn = _f;
     for (int r = _top; r < _top + rows; r++) {
+      if (rowY(r) >= _hi || rowY(r) + th <= _lo) continue;
       for (int c = 0; c < cols; c++) {
         const int i = r * cols + c;
         if (i >= TILE_N) break;
-        const int x = 8 + c * (tw + gap), y = L::BODY_Y + 4 + (r - _top) * (th + gap);
+        const int x = 8 + c * (tw + gap), y = rowY(r);
         const bool on = i == _f;
         g.fillRoundRect(x, y, tw, th, 8, on ? t.focus : t.panel);
         g.drawRoundRect(x, y, tw, th, 8, on ? t.green : t.line);
@@ -1303,7 +1316,11 @@ public:
     drawScrollbar(g, (TILE_N + 1) / 2, _top, rows, L::BODY_Y, L::H - L::BODY_Y);
   }
 private:
+  static constexpr int COLS = 2, TH = 52, GAP = 6, ROWS = 3;
+  int rowY(int r) const { return L::BODY_Y + 4 + (r - _top) * (TH + GAP); }
+  bool onPage() const { return _f / COLS >= _top && _f / COLS < _top + ROWS; }
   int _f = 0, _top = 0;
+  int _drawn = 0, _lo = 0, _hi = L::H;           // the tile lit in the last picture, and the rows being drawn
   uint32_t _last = 0;
 };
 

@@ -99,14 +99,18 @@ void drawTick(lgfx::LovyanGFX& g, const Tick& k, uint32_t now) {
   const Theme& c = T();
   const float t = clamp01((now - k.at) / (float)TICK_MS);
   const float d = clamp01(t / 0.35f);               // drawn over the first third
-  const int ax = k.x - 6, ay = k.y, bx = k.x - 2, by = k.y + 5, cx = k.x + 7, cy = k.y - 5;
+  // It leaves by shrinking away; it used to be there one frame and gone the next.
+  const float out = easeIn(seg(t, 0.84f, 1.0f)), size = 1 - out;
+  auto s = [&](int v) { return (int)lroundf(v * size); };
+  const int ax = k.x - s(6), ay = k.y, bx = k.x - s(2), by = k.y + s(5), cx = k.x + s(7), cy = k.y - s(5);
   const float f1 = clamp01(d / 0.35f), f2 = clamp01((d - 0.35f) / 0.65f);
   const int ex1 = ax + (int)((bx - ax) * f1), ey1 = ay + (int)((by - ay) * f1);
   const int ex2 = bx + (int)((cx - bx) * f2), ey2 = by + (int)((cy - by) * f2);
   const uint8_t st = style();
   const uint16_t col = st == STYLE_HERO ? c.green : (t > 0.8f ? c.greenDim : c.green);
-  // A badge behind it so it reads over anything: pops in, then stays.
-  const int br = t < 0.12f ? (int)(t / 0.12f * 14) : 12;
+  // A badge behind it so it reads over anything: pops in a touch too big, then stays.
+  const int br = (int)lroundf(12 * easeOutBack(clamp01(t / 0.2f), 2.2f) * size);
+  if (br < 2) return;
   if (st == STYLE_BLOCKS) { g.fillRect(k.x - br, k.y - br, 2 * br, 2 * br, c.panel); g.drawRect(k.x - br, k.y - br, 2 * br, 2 * br, col); }
   else { g.fillCircle(k.x, k.y, br, c.panel); g.drawCircle(k.x, k.y, br, col); }
   if (st == STYLE_AURORA) {                          // a glow under the stroke

@@ -147,7 +147,8 @@ void drawStatusBar(lgfx::LovyanGFX& d, const Theme& t, bool withClock) {
   if (un) {
     char b[12];
     snprintf(b, sizeof(b), "%u new", un);
-    d.fillRoundRect(x, 2, d.textWidth(b) + 8, 13, 6, t.amber);
+    const int swell = (int)lroundf(2 * motion::pop(1, un));    // one more: it pops
+    d.fillRoundRect(x - swell, 2 - swell, d.textWidth(b) + 8 + 2 * swell, 13 + 2 * swell, 6 + swell, t.amber);
     d.setTextColor(inkOn(t.bg), t.amber);
     d.drawString(b, x + 4, 1);
     x += d.textWidth(b) + 14;
@@ -628,10 +629,18 @@ void Nav::sendRows(int y0, int y1) {
   if (!_sentFlows) _d->pushImage(0, y0, L::W, y1 - y0, (lgfx::swap565_t*)_canvas.getBuffer() + y0 * L::W);
   else for (int r = y0; r < y1; r += flow::BAND) sendBand(r, min(flow::BAND, y1 - r), 0);
 }
-// Rows the view says have changed, and a notice on its way in or out.
-bool Nav::slideTick() {
+// The bar at the top, in the canvas.
+void Nav::drawBar() {
+  if (top()->isLock()) return;
+  motion::wanted();
+  drawStatusBar(_canvas, *_t);
+  _barPops = motion::wanted();
+}
+// Rows the view says have changed, a notice on its way in or out, the bar.
+bool Nav::slideTick(bool bar) {
   View* v = top();
   int y[4];
+  if (bar) _statusDirty = false;
   const uint8_t ovl = _ovlMoved;
   _ovlMoved = 0;
   if (!_whole || (ovl && (v->customRender() || _sentFlows != (_band && v->flows() && flow::wanted())))) {
@@ -641,12 +650,19 @@ bool Nav::slideTick() {
   }
   const uint32_t us = micros();
   int n = v->slideRows(y);
-  if (!n && (!ovl || v->dirty)) { if (ovl) invalidate(); return false; }
+  if (v->dirty) { invalidate(); return false; }  // it wants a whole one after all
+  if (!n && !ovl && !bar) return false;
   const bool lies = _kept[0] || _kept[1] || ovl;
   if (lies) liftOverlays();
   if (n) n = drawSlide(n, y);
+  if (bar) {
+    ClipIn clip(_canvas, 0, 0, L::W, L::STATUS_H);
+    _canvas.fillRect(0, 0, L::W, L::STATUS_H, _t->bg);
+    drawBar();
+  }
   if (lies) layOverlays();
   _d->startWrite();
+  if (bar && !(ovl & 1)) sendRows(0, L::STATUS_H);
   for (int i = 0; i < n; i++) sendRows(y[i * 2], y[i * 2 + 1]);
   for (int i = 0; i < 2; i++) if (ovl >> i & 1) sendRows(OVL_Y0[i], OVL_Y1[i]);
   _d->endWrite();
@@ -761,6 +777,7 @@ void Nav::tick() {
   if (overlayMoving(_toastAt, _toastUntil)) _ovlMoved |= 2;
   if (overlayMoving(_bannerAt, _bannerUntil)) _ovlMoved |= 1;
   if (now - _lastStatus > 15000) { _lastStatus = now; _statusDirty = true; }
+  if (_barPops) _statusDirty = true;
   if (top()) top()->tick();
   // An effect running: redraw every frame until it's done (and once more after).
   static bool fxWas = false;
@@ -876,8 +893,10 @@ void Nav::draw() {
     _statusDirty = false;
     return;
   }
-  if (!v->dirty && !_statusDirty) {
-    if (!slideTick()) flowTick();
+  // Only the bar: its own rows, when the canvas has the rest.
+  const bool bar = _statusDirty && _whole && !v->isLock() && !v->customRender() && _sentFlows == (_band && v->flows() && flow::wanted());
+  if (!v->dirty && (!_statusDirty || bar)) {
+    if (!slideTick(bar)) flowTick();
     if (!v->dirty) return;                 // (a notice over a picture that isn't there any more: a new one, now)
   }
   if (v->customRender()) {
@@ -907,7 +926,7 @@ void Nav::draw() {
   }
   _canvas.clearClipRect();
   _canvas.fillScreen(_t->bg);
-  if (!v->isLock()) drawStatusBar(_canvas, *_t);
+  drawBar();
   v->draw(_canvas);
   _ovlMoved = 0;
   _kept[0] = _kept[1] = false;
@@ -1195,10 +1214,14 @@ void MenuView::draw(Canvas& g) {
 // ---- PromptView -------------------------------------------------------------------------
 void PromptView::draw(Canvas& g) {
   const Theme& t = nav.theme();
-  drawHeader(g, _title.c_str());
-  g.setTextColor(t.dim, t.bg);
-  g.drawString(_hint, 12, L::BODY_Y + 8);
-  const int fx = 10, fy = L::BODY_Y + 32, fw = L::W - 20, fh = 36;
+  g.setFont(&fonts::Font2);
+  if (_lo < L::BODY_Y) {
+    _box = false;
+    drawHeader(g, _title.c_str());
+    g.setTextColor(t.dim, t.bg);
+    g.drawString(_hint, 12, L::BODY_Y + 8);
+  }
+  const int fx = 10, fy = BOX_Y, fw = L::W - 20, fh = BOX_H;
   g.fillRoundRect(fx, fy, fw, fh, 6, t.panel);
   g.drawRoundRect(fx, fy, fw, fh, 6, t.green);
   g.setFont(&fonts::Font4);
@@ -1226,9 +1249,7 @@ void PromptView::draw(Canvas& g) {
   while (start < sp && width(start, sp) > room) start++;
   _winStart = start;
   g.setTextColor(t.white, t.panel);
-  g.setClipRect(fx + 8, fy, room + 6, fh);
-  g.drawString(safe + start, fx + 10, fy + 6);
-  g.clearClipRect();
+  { ClipIn clip(g, fx + 8, fy, room + 6, fh); g.drawString(safe + start, fx + 10, fy + 6); }
   if (_caret) g.fillRect(fx + (_cur < 0 ? 12 : 9) + width(start, sp), fy + 8, _cur < 0 ? 3 : 2, 21, t.green);
   g.setFont(&fonts::Font2);
   char cnt[16];
@@ -1255,7 +1276,7 @@ void PromptView::draw(Canvas& g) {
 void PromptView::rotate(int) {
   if (!_secret) return;
   _show = !_show;
-  dirty = true;
+  _box = true;
 }
 
 void PromptView::key(char c) {
@@ -1287,7 +1308,7 @@ bool PromptView::backspace() {
 void PromptView::check() {
   _say = ""; _fine = true;
   if (live) _fine = live(_buf, _say);
-  dirty = true;
+  _box = true;
 }
 
 bool PromptView::holds() { return clip::has(); }
@@ -1322,8 +1343,8 @@ void PromptView::paste() {
 }
 
 void PromptView::tick() {
-  if (millis() - _blink > 500) { _blink = millis(); _caret = !_caret; dirty = true; }
-  if (_typedAt && millis() - _typedAt >= 900) { _typedAt = 0; dirty = true; }   // the peek is over: star it
+  if (millis() - _blink > 500) { _blink = millis(); _caret = !_caret; _box = true; }
+  if (_typedAt && millis() - _typedAt >= 900) { _typedAt = 0; _box = true; }   // the peek is over: star it
 }
 
 void PromptView::commit() {
@@ -1338,6 +1359,7 @@ void PromptView::commit() {
 // ---- ConfirmView ---------------------------------------------------------------------------
 void ConfirmView::draw(Canvas& g) {
   const Theme& t = nav.theme();
+  g.setFont(&fonts::Font2);
   // As tall as the text needs, and wider on a narrow screen. It used to hold three
   // lines and 160 characters whatever was asked: an update's notes ran off the end of
   // it, on the T-Deck after about a hundred characters.
@@ -1361,8 +1383,10 @@ void ConfirmView::draw(Canvas& g) {
   }
   const int by = y + h - 40, bw = 110;
   // No is red, Yes is green; the focused one is filled, the other keeps its colour in the text.
-  drawPill(g, x + w / 2 - bw - 10, by, bw, 26, !_sel ? t.red : t.line, !_sel ? t.white : t.red, "No");
-  drawPill(g, x + w / 2 + 10, by, bw, 26, _sel ? t.green : t.line, _sel ? t.bg : t.green, "Yes");
+  const float yes = _selAt.to(_sel ? 1 : 0, 32, 0.03f);
+  _slide = _selAt.moving();
+  drawPill(g, x + w / 2 - bw - 10, by, bw, 26, mixColor(t.red, t.line, yes), mixColor(t.white, t.red, yes), "No");
+  drawPill(g, x + w / 2 + 10, by, bw, 26, mixColor(t.line, t.green, yes), mixColor(t.green, t.bg, yes), "Yes");
 }
 
 void ConfirmView::press() {

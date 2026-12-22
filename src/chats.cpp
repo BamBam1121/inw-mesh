@@ -142,7 +142,12 @@ public:
 
   void tick() override {
     if (history.gen != _gen) { refresh(); dirty = true; }
-    if (millis() - _blinkAt > 530) { _blinkAt = millis(); _caret = !_caret; if (_sel < 0) dirty = true; }
+    if (millis() - _blinkAt > 530) { _blinkAt = millis(); _caret = !_caret; if (_sel < 0) _box = true; }
+    if (millis() - _headAt > 1000) {                    // "logging in", "3m": said once it has changed
+      char title[40], sub[40];
+      headText(title, sub);
+      if (strcmp(title, _title) || strcmp(sub, _sub)) dirty = true;
+    }
     if (_revealId && millis() - _revealAt < REVEAL_MS + 60) dirty = true;   // the decrypt effect
   }
 
@@ -168,22 +173,22 @@ public:
     _spaceAt = c == ' ' ? at : -1;                    // a space a hold-and-turn may take back
     caretOn();
     _sel = -1;
-    dirty = true;
+    _box = true;
   }
 
   const char* typed(int& before) override { before = cursorAt(); return _sel >= 0 ? nullptr : _compose.c_str(); }
   bool backspace() override {
-    if (_sel >= 0) { _sel = -1; dirty = true; return true; }
+    if (_sel >= 0) { _sel = -1; return true; }
     if (!_compose.length()) return false;
     // Drop the whole UTF-8 character before the cursor (an emoji is 4 bytes).
     const int at = cursorAt();
-    if (at == 0) { dirty = true; return true; }      // nothing before it: the draft stays
+    if (at == 0) return true;                        // nothing before it: the draft stays
     const int n = prevChar(at);
     _compose.remove(n, at - n);
     if (_cur >= 0) _cur = n;
     _spaceAt = -1;
     caretOn();
-    dirty = true;
+    _box = true;
     return true;
   }
 
@@ -194,7 +199,6 @@ public:
     s += d;
     if (s >= _n) _sel = -1;
     else _sel = max(0, s);
-    dirty = true;
   }
 
   // The text cursor: hold space and turn the wheel (pager), or roll the trackball left
@@ -212,7 +216,7 @@ public:
     _cur = at >= (int)_compose.length() ? -1 : at;
     _sel = -1;
     caretOn();
-    dirty = true;
+    _box = true;
     return true;
   }
 #if BOARD_HAS_TRACKBALL
@@ -293,12 +297,40 @@ public:
     refresh();
   }
 
+  // Typing, the cursor's blink and the wheel ask for nothing here: what they changed is seen
+  // by slideRows, and a whole picture (80 ms of the loop) for each of them made writing and
+  // going back through a long chat heavy.
+  int slideRows(int (&y)[4]) override {
+    _shift = Shift();
+    if (_sel != _drawnSel) return moved(y);
+    if (!_box) return 0;
+    _box = false;
+    y[0] = composeTop(); y[1] = L::H;
+    return 1;
+  }
+  Shift shifted() override { return _shift; }
+  void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; _hi = y1; draw(g); _lo = 0; _hi = L::H; }
+
   void draw(Canvas& g) override {
-    const Theme& t = nav.theme();
-    char title[40];
+    const int bottom = composeTop();
+    if (_lo <= 0) { _drawnSel = _sel; _box = false; }
+    if (_lo < L::BODY_Y) {
+      headText(_title, _sub);
+      drawHeader(g, _title, _sub);
+    }
+    if (_lo < bottom && _hi > L::BODY_Y) drawMessages(g, bottom);
+    if (_hi > bottom) drawCompose(g, bottom);
+  }
+
+private:
+  static constexpr int TOP = L::BODY_Y + 2;            // the messages, down to composeTop()
+
+  // The chat's name, and what is said beside it.
+  void headText(char (&title)[40], char (&sub)[40]) {
+    _headAt = millis();
     uint8_t kind = 1;
     convName(_key, title, sizeof(title), &kind);
-    char sub[40] = "";
+    sub[0] = 0;
     if (_key.type == CONV_CHANNEL) {
       // As the app's chat title does: the region its messages go out in, if any
       // (regions.h). Only repeaters that carry it pass them on.
@@ -313,26 +345,69 @@ public:
       else if ((c->out_path_len & 63) == 0) snprintf(sub, sizeof(sub), "direct  %s", timeAgo(c->lastmod));
       else snprintf(sub, sizeof(sub), "%u hop%s  %s", c->out_path_len & 63, (c->out_path_len & 63) == 1 ? "" : "s", timeAgo(c->lastmod));
     }
-    if (L::W < 400) richFit(g, sub, 150);              // a long region name: the chat's own name keeps half
-    drawHeader(g, title, sub);
+  }
 
-    const int top = L::BODY_Y + 2, bottom = composeTop();
-    g.setClipRect(0, top, L::W, bottom - top);
+  int heightOf(Canvas& g, const HistMsg& m) { return ui_settings.compactChat ? drawCompact(g, m, 0, false, true) : drawBubble(g, m, 0, false, true); }
+  // Where the lowest message shown ends: at the box, unless it is taller than the view.
+  int anchorY(Canvas& g, int anchor, int bottom) {
+    // With bigger chat text one message can be taller than the view: show it from its
+    // first line rather than cut off at the top.
+    if (anchor >= 0 && anchor < _n && chatSize()) {
+      if (HistMsg* am = history.find(_ids[anchor])) {
+        const int ah = heightOf(g, *am);
+        if (ah > bottom - TOP - 4) return TOP + 2 + ah;
+      }
+    }
+    return bottom - 2;
+  }
+  // The line above the first message that was unread when the thread opened.
+  bool newAbove(int i) const { return _newAfter != NO_DIVIDER && _ids[i] > _newAfter && (i == 0 || _ids[i - 1] <= _newAfter); }
+
+  // The wheel went to another message: that one is now the lowest, so the messages are where
+  // they were but for some rows up or down. Those are moved, and drawn are only the ones that
+  // came into view, the two whose outline changed, and what lies low down ("3 newer").
+  int moved(int (&y)[4]) {
+    Canvas& g = nav.ruler();
+    const int bottom = composeTop();
+    const int was = _drawnSel >= 0 && _drawnSel < _n ? _drawnSel : _n - 1, now = _sel >= 0 ? _sel : _n - 1;
+    const bool box = _box || (_drawnSel < 0) != (_sel < 0);
+    _drawnSel = _sel; _box = false;
+    int apart = 0, wasH = 0, nowH = 0;                  // from the foot of the one to the foot of the other
+    for (int i = max(was, now); i >= min(was, now); i--) {
+      HistMsg* m = history.find(_ids[i]);
+      const int h = m ? heightOf(g, *m) : 0;
+      if (i == was) wasH = h;
+      if (i == now) nowH = h;
+      if (i == min(was, now)) break;
+      if (m) apart += h + 4 + (newAbove(i) ? NEW_H : 0);
+      if (apart > bottom - TOP) { apart = 10000; break; }
+    }
+    const int nowY = anchorY(g, now, bottom), wasY = anchorY(g, was, bottom);
+    const int wasGoes = now <= was ? nowY + apart : nowY - apart;      // the foot of the one that was lowest
+    const int dy = wasGoes - wasY, foot = box ? L::H : bottom;
+    if (abs(dy) >= bottom - TOP) { y[0] = TOP; y[1] = foot; return 1; }
+    int low = min(bottom - 22 + min(dy, 0), nowY - nowH - 1);
+    if (now > was) low = min(low, wasGoes - wasH - 1);
+    low = max(low, TOP);
+    _shift.y0 = TOP; _shift.y1 = bottom; _shift.dy = dy;
+    if (dy <= 0 || TOP + dy >= low) { y[0] = dy > 0 ? TOP : low; y[1] = foot; return 1; }
+    y[0] = TOP; y[1] = TOP + dy;
+    y[2] = low; y[3] = foot;
+    return 2;
+  }
+
+  void drawMessages(Canvas& g, int bottom) {
+    const Theme& t = nav.theme();
+    const int top = TOP;
+    {
+    ClipIn clip(g, 0, top, L::W, bottom - top);
     if (!_n) {
       g.setTextColor(t.dim, t.bg);
       g.drawString(_key.type == CONV_CHANNEL ? "no messages yet - say something" : "no messages yet", 14, top + 10);
     }
     // Bottom-up: the anchor is the selected message, or the newest.
     const int anchor = _sel >= 0 ? _sel : _n - 1;
-    int y = bottom - 2;
-    // With bigger chat text one message can be taller than the view: show it from its
-    // first line rather than cut off at the top.
-    if (anchor >= 0 && anchor < _n && chatSize()) {
-      if (HistMsg* am = history.find(_ids[anchor])) {
-        const int ah = ui_settings.compactChat ? drawCompact(g, *am, y, false, true) : drawBubble(g, *am, y, false, true);
-        if (ah > bottom - top - 4) y = top + 2 + ah;
-      }
-    }
+    int y = anchorY(g, anchor, bottom);
     _posN = 0;
     // If a selection is scrolled up, keep a little of the next message visible.
     for (int i = anchor; i >= 0 && y > top; i--) {
@@ -340,27 +415,29 @@ public:
       if (!m) continue;
       y -= ui_settings.compactChat ? drawCompact(g, *m, y, i == _sel) : drawBubble(g, *m, y, i == _sel);
       y -= 4;
-      // Red line above the first message that was unread when the thread opened.
-      if (_newAfter != NO_DIVIDER && _ids[i] > _newAfter && (i == 0 || _ids[i - 1] <= _newAfter)) {
-        y -= drawNewDivider(g, y);
-      }
+      if (newAbove(i)) y -= drawNewDivider(g, y);
     }
-    g.clearClipRect();
+    }
     if (_sel >= 0 && _sel < _n - 1) {
       char more[24];
       snprintf(more, sizeof(more), "%d newer", _n - 1 - _sel);
       drawPill(g, L::W - 90, bottom - 22, 80, 18, t.greenDim, t.white, more);
     }
-    drawCompose(g, bottom);
   }
 
-private:
   static constexpr uint32_t NO_DIVIDER = 0xFFFFFFFF;
+  static constexpr int NEW_H = 16;
   uint32_t _newAfter = NO_DIVIDER;
+  // What the last picture has (slideRows), and the rows of the screen being drawn.
+  int _drawnSel = -1, _lo = 0, _hi = L::H;
+  bool _box = false;                                   // the box you type in has changed
+  Shift _shift;
+  char _title[40] = "", _sub[40] = "";
+  uint32_t _headAt = 0;
 
   int drawNewDivider(Canvas& g, int bottomY) {
     const Theme& t = nav.theme();
-    const int h = 16, y = bottomY - h / 2 - 2;
+    const int h = NEW_H, y = bottomY - h / 2 - 2;
     g.setFont(&fonts::Font0);
     const char* label = "NEW";
     const int lw = g.textWidth(label) + 10, cx = L::W / 2;
@@ -401,6 +478,7 @@ private:
     if (measureOnly) return h;
     const int x = out ? L::W - 8 - w : 8;
     const int y = bottomY - h;
+    if (y + h + 1 <= _lo || y - 1 >= _hi) { notePos(m.id, x + w - 12, y + h - 9); return h; }     // not in these rows
     const bool mention = m.flags & HF_MENTION;
     const uint16_t bg = out ? t.bubbleOut : (mention ? t.mentionBg : t.bubbleIn);
     g.fillRoundRect(x, y, w, h, 8, bg);
@@ -416,9 +494,12 @@ private:
     scrambleIfNew(m.id, text);                        // a new arrival decrypts in front of you
     g.setFont(chatFont());
     richEmojiDrop(chatEmojiDrop(g));
-    for (int i = 0; i < nl; i++) {
-      drawRich(g, text + st[i], x + 8, ty, ln[i]);
-      ty += lh;
+    {
+      ClipIn clip(g, x + 2, y, w - 4, h);             // the random letters can be wider than the real ones
+      for (int i = 0; i < nl; i++) {
+        drawRich(g, text + st[i], x + 8, ty, ln[i]);
+        ty += lh;
+      }
     }
     richEmojiDrop(0);
     g.setFont(&fonts::Font2);
@@ -449,6 +530,7 @@ private:
     const int h = nl * lh + 2;
     if (measureOnly) { g.setFont(&fonts::Font2); return h; }
     const int y = bottomY - h;
+    if (y + h <= _lo || y >= _hi) { g.setFont(&fonts::Font2); notePos(m.id, L::W - 16, y + 8); return h; }
     if (selected) g.fillRect(0, y, L::W, h, t.focus);
     richEmojiDrop(chatEmojiDrop(g));
     for (int i = 0; i < nl; i++) {
@@ -607,13 +689,14 @@ private:
     _winStart = start;
     _textX = x + 12;
     g.setTextColor(t.white, t.panel);
-    g.setClipRect(x + 10, y, avail + 4, h);
-    richEmojiDrop(chatEmojiDrop(g));
-    drawRich(g, safe + start, x + 12, ty);
-    richEmojiDrop(0);
-    g.clearClipRect();
+    {
+      ClipIn clip(g, x + 10, y, avail + 4, h);
+      richEmojiDrop(chatEmojiDrop(g));
+      drawRich(g, safe + start, x + 12, ty);
+      richEmojiDrop(0);
+    }
     const int cx = x + 12 + richWidth(g, safe + start, sp - start);
-    if (_caret) g.fillRect(_cur < 0 ? cx + 1 : cx - 1, ty + 1, 2, caretH, t.green);
+    if (_sel < 0 && _caret) g.fillRect(_cur < 0 ? cx + 1 : cx - 1, ty + 1, 2, caretH, t.green);
     g.setFont(&fonts::Font2);
     char cnt[12];
     snprintf(cnt, sizeof(cnt), "%d", maxLen() - (int)_compose.length());
@@ -707,7 +790,18 @@ public:
     for (uint16_t i = 0; i < emojiCount(); i++) add(emojiCodepoint(i));
   }
   bool wantsAllKeys() override { return true; }
-  void rotate(int d) override { const int n = _order.size(); _f = ((_f + d) % n + n) % n; dirty = true; }
+  void rotate(int d) override { const int n = _order.size(); _f = ((_f + d) % n + n) % n; go(); }
+  // The square slides to its place; only the rows of the grid it touches are drawn. (Another
+  // page is there at once: all of it changes, and that is a whole picture.)
+  int slideRows(int (&y)[4]) override {
+    if (!_slide) return 0;
+    const int wx = _dx, wy = _dy;
+    place();
+    if (wx == _dx && wy == _dy) return 0;
+    y[0] = min(wy, _dy); y[1] = min(max(wy, _dy) + CELL, (int)L::H);
+    return 1;
+  }
+  void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; _hi = y1; draw(g); _lo = 0; _hi = L::H; }
   void key(char c) override {
     if (c == '\n') { press(); return; }
     if (c == 'q') { nav.pop(); openQuickReplies(_tv); return; }
@@ -717,7 +811,7 @@ public:
     else if (c == 's') _f = min(n - 1, _f + COLS);
     else if (c == 'a') _f = max(0, _f - 1);
     else if (c == 'd') _f = min(n - 1, _f + 1);
-    dirty = true;
+    go();
   }
   void press() override {
     const uint32_t cp = emojiCodepoint(_order[_f]);
@@ -738,6 +832,24 @@ private:
   ThreadView* _tv;
   std::vector<int> _order;
   int _f = 0, _top = 0;
+  // Where the highlight is, and was in the last picture; the rows of the screen being drawn.
+  motion::Glide _hx, _hy;
+  int _dx = 0, _dy = 0, _drawnTop = -1, _lo = 0, _hi = L::H;
+  bool _slide = false;
+  int cellX() const { return (L::W - COLS * CELL) / 2 + _f % COLS * CELL; }
+  int cellY() const { return L::BODY_Y + 4 + (_f / COLS - _top) * CELL; }
+  void follow() {
+    const int row = _f / COLS;
+    if (row < _top) _top = row;
+    if (row >= _top + ROWS) _top = row - ROWS + 1;
+  }
+  void go() { follow(); if (_top != _drawnTop) dirty = true; else _slide = true; }
+  void place() {
+    if (_top != _drawnTop) { _hx.set(cellX()); _hy.set(cellY()); }
+    _dx = (int)lroundf(_hx.to(cellX())); _dy = (int)lroundf(_hy.to(cellY()));
+    _slide = _hx.moving() || _hy.moving();
+    _drawnTop = _top;
+  }
 };
 
 static void openQuickReplies(ThreadView* tv) {
@@ -894,18 +1006,18 @@ static void openEmojiPicker(ThreadView* t) { nav.push(new EmojiPickerView(t)); }
 
 void EmojiPickerView::draw(Canvas& g) {
   const Theme& t = nav.theme();
-  drawHeader(g, "Emoji", "press insert  q quick replies  wasd move");
-  const int row = _f / COLS;
-  if (row < _top) _top = row;
-  if (row >= _top + ROWS) _top = row - ROWS + 1;
+  if (_lo < L::BODY_Y) drawHeader(g, "Emoji", "press insert  q quick replies  wasd move");
+  if (_lo <= 0) { follow(); place(); }
+  g.fillRoundRect(_dx + 1, _dy + 1, CELL - 2, CELL - 2, 6, t.focus);
+  g.drawRoundRect(_dx + 1, _dy + 1, CELL - 2, CELL - 2, 6, t.green);
   const int x0 = (L::W - COLS * CELL) / 2;
   for (int r = _top; r < _top + ROWS; r++) {
+    const int ry = L::BODY_Y + 4 + (r - _top) * CELL;
+    if (ry >= _hi || ry + CELL <= _lo) continue;
     for (int c = 0; c < COLS; c++) {
       const int i = r * COLS + c;
       if (i >= (int)_order.size()) break;
-      const int x = x0 + c * CELL, y = L::BODY_Y + 4 + (r - _top) * CELL;
-      if (i == _f) { g.fillRoundRect(x + 1, y + 1, CELL - 2, CELL - 2, 6, t.focus); g.drawRoundRect(x + 1, y + 1, CELL - 2, CELL - 2, 6, t.green); }
-      drawEmojiGlyph(g, _order[i], x + 5, y + 5, 2);
+      drawEmojiGlyph(g, _order[i], x0 + c * CELL + 5, ry + 5, 2);
     }
   }
   drawScrollbar(g, ((int)_order.size() + COLS - 1) / COLS, _top, ROWS, L::BODY_Y, L::H - L::BODY_Y);
@@ -972,7 +1084,11 @@ public:
     follow();
     if (!_hl.go(_focus, _scroll)) dirty = true;
   }
-  int slideRows(int (&y)[4]) override { return _hl.rows(y, _focus, _scroll); }
+  int slideRows(int (&y)[4]) override {
+    int n = _hl.rows(y, _focus, _scroll);
+    if (_popLo >= 0) { y[n * 2] = _popLo; y[n * 2 + 1] = _popHi; n++; _popLo = -1; }
+    return n;
+  }
   void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; _hi = y1; draw(g); _lo = 0; _hi = L::H; }
   void key(char c) override {
     if (c == '\n') { press(); return; }
@@ -1006,7 +1122,7 @@ public:
     const int rowH = ROW, visible = SHOWN;
     const int n = _count + 1;
     follow();
-    if (_lo <= 0) _hl.whole(_focus, _scroll);
+    if (_lo <= 0) { _hl.whole(_focus, _scroll); _popLo = -1; }
     // The highlight lies under the rows: their words are written straight over it.
     g.fillRect(0, _hl.y(), L::W, rowH, t.focus);
     g.fillRect(0, _hl.y(), 3, rowH, t.green);
@@ -1042,8 +1158,12 @@ public:
         char b[8];
         snprintf(b, sizeof(b), "%u", min<uint16_t>(e.unread, 99));
         const int bw = max(20, (int)g.textWidth(b) + 10);
+        // One more: it pops. Drawn again until it is back, its row alone.
+        motion::wanted();
+        const int swell = (int)lroundf(2 * motion::pop(motion::idOf(&e.key.id, sizeof(e.key.id)), e.unread));
+        if (motion::wanted()) { _popHi = max(_popLo < 0 ? 0 : _popHi, y + rowH); _popLo = _popLo < 0 ? y : min(_popLo, y); }
         // Muted chats still count unread, but quietly.
-        drawPill(g, L::W - 12 - bw, y + 23, bw, 17, nm_ == NM_MUTED ? t.line : e.mention ? t.amber : t.green,
+        drawPill(g, L::W - 12 - bw - swell, y + 23 - swell, bw + 2 * swell, 17 + 2 * swell, nm_ == NM_MUTED ? t.line : e.mention ? t.amber : t.green,
                  nm_ == NM_MUTED ? t.dim : t.bg, b);
       } else if (nm_ == NM_MUTED || nm_ == NM_SILENT) {
         g.setTextColor(t.dim);
@@ -1130,6 +1250,7 @@ private:
   int _count = 0, _focus = 0, _scroll = 0;
   uint32_t _hgen = 0, _cgen = 0, _built = 0;
   int _lo = 0, _hi = L::H;                       // the rows of the screen being drawn
+  int _popLo = -1, _popHi = 0;                   // the rows with a count on its way
   motion::RowMark _hl{L::BODY_Y, ROW, L::BODY_Y + ROW * SHOWN};
   String _filter;
 };

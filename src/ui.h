@@ -113,6 +113,7 @@ public:
   void compose(bool overlays = true);
 
   Canvas& canvas() { _whole = false; return _canvas; }    // whoever asks may draw on it: no longer the last picture
+  Canvas& ruler() { return _canvas; }            // to measure text with, and nothing else
   int slideCanvas(int (&y)[4]);                  // the top view's slideRows(), drawn into the canvas
   uint32_t slideN = 0, slideUs = 0;              // pictures of only the moving rows, and the time they took
   uint32_t flowRounds = 0;                       // times the colours have gone on by themselves
@@ -141,7 +142,9 @@ private:
   void beginTransition(uint8_t kind);
   void sendCanvas(int dx = 0);
   void flowTick();
-  bool slideTick();
+  bool slideTick(bool bar);
+  void drawBar();
+  bool _barPops = false;                         // its count of new messages is on its way
   int drawSlide(int n, int (&y)[4]);
   void sendRows(int y0, int y1);
   bool _whole = false;                           // the canvas holds the last picture sent (and what was under a notice is kept)
@@ -266,6 +269,9 @@ public:
   void key(char c) override;
   bool backspace() override;
   const char* typed(int& before) override { before = cursorAt(); return _buf.c_str(); }
+  // A key, the cursor's blink: only the box and the line under it are drawn again.
+  int slideRows(int (&y)[4]) override { if (!_box) return 0; _box = false; y[0] = BOX_Y; y[1] = BOX_Y + BOX_H + 26; return 1; }
+  void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; draw(g); _lo = 0; }
   void press() override { commit(); }
   bool holds() override;                   // the wheel held: what was copied goes in
   void hold() override { paste(); }
@@ -280,6 +286,9 @@ public:
 private:
   void commit();
   void check();
+  static constexpr int BOX_Y = L::BODY_Y + 32, BOX_H = 36;
+  bool _box = false;
+  int _lo = 0;                             // the first row being drawn
   int cursorAt() const { return _cur < 0 || _cur > (int)_buf.length() ? (int)_buf.length() : _cur; }
   int _cur = -1, _winStart = 0;            // the cursor's place in _buf (-1: the end), and the first character shown
   int _spaceAt = -1;                       // the space last typed: a hold of it moves the cursor and takes it back
@@ -299,13 +308,16 @@ public:
   ConfirmView(const String& q, const String& detail, std::function<void()> yes, std::function<void()> no = nullptr)
     : _q(q), _detail(detail), _yes(yes), _no(no) {}
   void draw(Canvas& g) override;
-  void rotate(int d) override { _sel = !_sel; dirty = true; }
+  void rotate(int d) override { _sel = !_sel; _slide = true; }
+  int slideRows(int (&y)[4]) override { if (!_slide) return 0; _slide = false; y[0] = _by; y[1] = _by + 26; return 1; }
   void press() override;
   void key(char c) override { if (c == 'y') { _sel = true; press(); } else if (c == 'n') { _sel = false; press(); } }
 private:
   String _q, _detail;
   std::function<void()> _yes, _no;  // _no: told when the answer was no (most askers don't need to know)
   bool _sel = false;               // cursor starts on "no"
+  motion::Glide _selAt;            // 0: no, 1: yes, on its way between them
+  bool _slide = false;
   int _x = 30, _w = 0, _by = 146;  // where draw() put the box and its buttons
 };
 
