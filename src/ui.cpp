@@ -244,6 +244,7 @@ void drawScrollbar(Canvas& g, int total, int first, int visible, int y0, int h) 
 
 void drawPill(Canvas& g, int x, int y, int w, int h, uint16_t bg, uint16_t fg, const char* text) {
   g.fillRoundRect(x, y, w, h, h / 2, bg);
+  if (fg == nav.theme().bg) fg = inkOn(fg);      // words, not holes for what is behind the screen
   g.setTextColor(fg, bg);
   const int tw = min(w - 8, widthUtf8(g, text));
   drawUtf8(g, text, x + (w - tw) / 2, y + (h - 16) / 2 + 1, w - 8);
@@ -594,6 +595,16 @@ void Nav::flowTick() {
 int Nav::slideCanvas(int (&y)[4]) {
   View* v = top();
   const int n = v ? v->slideRows(y) : 0;
+  return n ? drawSlide(n, y) : 0;
+}
+int Nav::drawSlide(int n, int (&y)[4]) {
+  View* v = top();
+  const View::Shift s = v->shifted();
+  const int moved = s.y1 - s.y0 - abs(s.dy);
+  if (s.dy && moved > 0) {
+    uint16_t* px = (uint16_t*)_canvas.getBuffer() + s.y0 * L::W;
+    memmove(px + max(s.dy, 0) * L::W, px + max(-s.dy, 0) * L::W, (size_t)moved * L::W * 2);
+  }
   for (int i = 0; i < n; i++) {
     const int y0 = y[i * 2], y1 = y[i * 2 + 1];
     _canvas.setClipRect(0, y0, L::W, y1 - y0);
@@ -601,24 +612,43 @@ int Nav::slideCanvas(int (&y)[4]) {
     v->drawRows(_canvas, y0, y1);
     _canvas.clearClipRect();
   }
-  return n;
+  if (!s.dy) return n;
+  y[0] = min(y[0], s.y0);                        // all of it has changed
+  y[1] = max(max(y[1], n > 1 ? y[3] : 0), s.y1);
+  return 1;
 }
+// Rows of the canvas to the panel, as the last whole picture went.
+void Nav::sendRows(int y0, int y1) {
+  if (_sentFlows && y0 < L::STATUS_H) {          // the bar stays plain
+    const int to = min(y1, (int)L::STATUS_H);
+    _d->pushImage(0, y0, L::W, to - y0, (lgfx::swap565_t*)_canvas.getBuffer() + y0 * L::W);
+    y0 = to;
+  }
+  if (y0 >= y1) return;
+  if (!_sentFlows) _d->pushImage(0, y0, L::W, y1 - y0, (lgfx::swap565_t*)_canvas.getBuffer() + y0 * L::W);
+  else for (int r = y0; r < y1; r += flow::BAND) sendBand(r, min(flow::BAND, y1 - r), 0);
+}
+// Rows the view says have changed, and a notice on its way in or out.
 bool Nav::slideTick() {
+  View* v = top();
   int y[4];
-  if (!_whole || overlayActive()) {              // no picture of it to draw over, or something lies on it
-    if (!top()->slideRows(y)) return false;
-    top()->dirty = true;
+  const uint8_t ovl = _ovlMoved;
+  _ovlMoved = 0;
+  if (!_whole || (ovl && (v->customRender() || _sentFlows != (_band && v->flows() && flow::wanted())))) {
+    if (!v->slideRows(y) && !ovl) return false;  // no picture of it to draw over
+    invalidate();
     return true;
   }
   const uint32_t us = micros();
-  const int n = slideCanvas(y);
-  if (!n) return false;
+  int n = v->slideRows(y);
+  if (!n && (!ovl || v->dirty)) { if (ovl) invalidate(); return false; }
+  const bool lies = _kept[0] || _kept[1] || ovl;
+  if (lies) liftOverlays();
+  if (n) n = drawSlide(n, y);
+  if (lies) layOverlays();
   _d->startWrite();
-  for (int i = 0; i < n; i++) {
-    const int y0 = y[i * 2], y1 = y[i * 2 + 1];
-    if (!_sentFlows) _d->pushImage(0, y0, L::W, y1 - y0, (lgfx::swap565_t*)_canvas.getBuffer() + y0 * L::W);
-    else for (int r = y0; r < y1; r += flow::BAND) sendBand(r, min(flow::BAND, y1 - r), 0);
-  }
+  for (int i = 0; i < n; i++) sendRows(y[i * 2], y[i * 2 + 1]);
+  for (int i = 0; i < 2; i++) if (ovl >> i & 1) sendRows(OVL_Y0[i], OVL_Y1[i]);
   _d->endWrite();
   slideN++; slideUs += micros() - us;
   return !_sentFlows || millis() - _flowAt < 4 * flow::sweepMs();       // a long turn of the wheel: the colours still move
@@ -675,25 +705,12 @@ void Nav::backspace() {
   if (!v->backspace()) pop();
 }
 
-void Nav::toast(const char* msg, uint16_t ms) {
-  strlcpy(_toast, msg, sizeof(_toast));
-  if (!_toastUntil) _toastAt = millis() | 1;         // slide in, unless one is already up
-  _toastUntil = millis() + ms;
-  invalidate();
-}
-
-void Nav::banner(const char* title, const char* text, uint16_t ms) {
-  strlcpy(_bannerTitle, title, sizeof(_bannerTitle));
-  sanitize(text, _bannerText, sizeof(_bannerText) - 4);
-  if (!_bannerUntil) _bannerAt = millis() | 1;
-  _bannerUntil = millis() + ms;
-  invalidate();
-}
-
 // Toasts rise from the bottom and banners drop from the top, each with a little
-// overshoot, and leave the way they came.
+// overshoot, and leave the way they came. `from`: how far in it already was when it was
+// started. A new toast while the last one is still leaving comes back from there; it used
+// to jump to its place.
 static constexpr uint32_t OVL_IN = 240, OVL_OUT = 200;
-static float overlayShow(uint32_t at, uint32_t until) {
+static float overlayShow(uint32_t at, uint32_t until, float from) {
   const uint32_t now = millis();
   float s = 1;
   if (at && (int32_t)(now - at) < (int32_t)OVL_IN) {
@@ -702,23 +719,47 @@ static float overlayShow(uint32_t at, uint32_t until) {
     const float t = (int32_t)(now - at) / (float)OVL_IN;   // ease out with a small overshoot
     const float c = 1.9f;
     s = 1 + (c + 1) * powf(t - 1, 3) + c * powf(t - 1, 2);
+    s = from + (1 - from) * s;
   }
   const int32_t left = (int32_t)(until - now);
-  if (left < (int32_t)OVL_OUT) s = min(s, max(0.0f, left / (float)OVL_OUT));
+  if (left < (int32_t)OVL_OUT) { const float o = 1 - max(0.0f, left / (float)OVL_OUT); s = min(s, 1 - o * o); }   // gathers speed as it goes
   return s;
 }
 static bool overlayMoving(uint32_t at, uint32_t until) {
   const uint32_t now = millis();
   return until && ((at && (int32_t)(now - at) < (int32_t)OVL_IN + 40) || (int32_t)(until - now) < (int32_t)OVL_OUT + 40);
 }
+// (Re)start one: from outside when it isn't up, from where it is when it is on its way out.
+static void overlayStart(uint32_t& at, uint32_t until, float& from) {
+  const bool up = until && (int32_t)(until - millis()) > 0;
+  if (up && (int32_t)(until - millis()) >= (int32_t)OVL_OUT) return;   // up, or still coming in: nothing to do
+  from = up ? overlayShow(at, until, from) : 0;
+  at = millis() | 1;
+}
+
+void Nav::toast(const char* msg, uint16_t ms) {
+  strlcpy(_toast, msg, sizeof(_toast));
+  overlayStart(_toastAt, _toastUntil, _toastFrom);
+  _toastUntil = millis() + ms;
+  _ovlMoved |= 2;
+}
+
+void Nav::banner(const char* title, const char* text, uint16_t ms) {
+  strlcpy(_bannerTitle, title, sizeof(_bannerTitle));
+  sanitize(text, _bannerText, sizeof(_bannerText) - 4);
+  overlayStart(_bannerAt, _bannerUntil, _bannerFrom);
+  _bannerUntil = millis() + ms;
+  _ovlMoved |= 1;
+}
 
 void Nav::tick() {
   for (View* v : s_graveyard) delete v;
   s_graveyard.clear();
   const uint32_t now = millis();
-  if (_toastUntil && (int32_t)(now - _toastUntil) >= 0) { _toastUntil = 0; _toastAt = 0; invalidate(); }
-  if (_bannerUntil && (int32_t)(now - _bannerUntil) >= 0) { _bannerUntil = 0; _bannerAt = 0; invalidate(); }
-  if (overlayMoving(_toastAt, _toastUntil) || overlayMoving(_bannerAt, _bannerUntil)) invalidate();
+  if (_toastUntil && (int32_t)(now - _toastUntil) >= 0) { _toastUntil = 0; _toastAt = 0; _ovlMoved |= 2; }
+  if (_bannerUntil && (int32_t)(now - _bannerUntil) >= 0) { _bannerUntil = 0; _bannerAt = 0; _ovlMoved |= 1; }
+  if (overlayMoving(_toastAt, _toastUntil)) _ovlMoved |= 2;
+  if (overlayMoving(_bannerAt, _bannerUntil)) _ovlMoved |= 1;
   if (now - _lastStatus > 15000) { _lastStatus = now; _statusDirty = true; }
   if (top()) top()->tick();
   // An effect running: redraw every frame until it's done (and once more after).
@@ -732,10 +773,33 @@ void Nav::compose(bool overlays) {
   View* v = top();
   if (!v || !_d) return;
   _whole = false;
+  _kept[0] = _kept[1] = false;
+  _canvas.clearClipRect();
   _canvas.fillScreen(_t->bg);
   if (!v->isLock()) drawStatusBar(_canvas, *_t);
   v->draw(_canvas);
   if (overlays) drawOverlays(_canvas);
+}
+
+// The notices over the finished picture, the rows they can reach kept as they are without them.
+constexpr int Nav::OVL_Y0[2], Nav::OVL_Y1[2];
+void Nav::layOverlays() {
+  const bool up[2] = {_bannerUntil != 0, _toastUntil != 0};
+  if (!up[0] && !up[1]) return;
+  const size_t top = (size_t)OVL_Y1[0] * L::W;
+  if (!_under) _under = (uint16_t*)heap_caps_malloc((top + (size_t)(L::H - OVL_Y0[1]) * L::W) * 2, MALLOC_CAP_SPIRAM);
+  for (int i = 0; i < 2; i++) {
+    _kept[i] = up[i] && _under;
+    if (_kept[i]) memcpy(_under + (i ? top : 0), (uint16_t*)_canvas.getBuffer() + OVL_Y0[i] * L::W, (size_t)(OVL_Y1[i] - OVL_Y0[i]) * L::W * 2);
+  }
+  drawOverlays(_canvas);
+}
+void Nav::liftOverlays() {
+  const size_t top = (size_t)OVL_Y1[0] * L::W;
+  for (int i = 0; i < 2; i++) {
+    if (_kept[i]) memcpy((uint16_t*)_canvas.getBuffer() + OVL_Y0[i] * L::W, _under + (i ? top : 0), (size_t)(OVL_Y1[i] - OVL_Y0[i]) * L::W * 2);
+    _kept[i] = false;
+  }
 }
 
 void Nav::drawOverlays(lgfx::LovyanGFX& g) {
@@ -751,7 +815,7 @@ void Nav::drawOverlays(lgfx::LovyanGFX& g) {
   };
   if (_bannerUntil) {
     const int h = 42;
-    const int y = 20 - (int)((1 - overlayShow(_bannerAt, _bannerUntil)) * (h + 26));
+    const int y = 20 - (int)((1 - overlayShow(_bannerAt, _bannerUntil, _bannerFrom)) * (h + 26));
     g.fillRoundRect(6, y, L::W - 12, h, rad, t.panel);
     edge(6, y, L::W - 12, h, rad);
     g.setTextColor(t.green, t.panel);
@@ -763,14 +827,27 @@ void Nav::drawOverlays(lgfx::LovyanGFX& g) {
     drawRich(g, line, 16, y + 22);
   }
   if (_toastUntil) {
-    const int w = min(L::W - 20, (int)g.textWidth(_toast) + 24);
+    // One line if it fits; one too wide for the screen breaks at the space nearest its
+    // middle instead of running off both edges.
+    char a[sizeof(_toast)], b[sizeof(_toast)] = "";
+    strlcpy(a, _toast, sizeof(a));
+    if (g.textWidth(_toast) > L::W - 44) {
+      const int n = strlen(a);
+      int cut = -1;
+      for (int i = 0; i < n; i++)
+        if (a[i] == ' ' && (cut < 0 || abs(i - n / 2) < abs(cut - n / 2))) cut = i;
+      if (cut > 0) { strlcpy(b, a + cut + 1, sizeof(b)); a[cut] = 0; }
+    }
+    const int h = b[0] ? 40 : 22;
+    const int w = min(L::W - 20, max((int)g.textWidth(a), (int)g.textWidth(b)) + 24);
     const int x = (L::W - w) / 2;
-    const int y = L::H - 28 + (int)((1 - overlayShow(_toastAt, _toastUntil)) * 34);
+    const int y = L::H - 6 - h + (int)((1 - overlayShow(_toastAt, _toastUntil, _toastFrom)) * (h + 12));
     const int r = t.style == STYLE_BLOCKS ? 0 : 11;
-    g.fillRoundRect(x, y, w, 22, r, t.greenDim);
-    if (t.style != STYLE_INW) edge(x, y, w, 22, r);
+    g.fillRoundRect(x, y, w, h, r, t.greenDim);
+    if (t.style != STYLE_INW) edge(x, y, w, h, r);
     g.setTextColor(t.white, t.greenDim);
-    g.drawString(_toast, x + (w - g.textWidth(_toast)) / 2, y + 3);
+    g.drawString(a, x + (w - g.textWidth(a)) / 2, y + 3);
+    if (b[0]) g.drawString(b, x + (w - g.textWidth(b)) / 2, y + 21);
   }
 }
 
@@ -793,41 +870,53 @@ void Nav::draw() {
     _sentFlows = false;                               // until the next picture: this one has them baked in
     if (old && app::animationsOk()) fx::transition((fx::Trans)k, *old, _canvas);
     else _canvas.pushSprite(_d, 0, 0);
-    if (_toastUntil) _toastAt = millis() | 1;
-    if (_bannerUntil) _bannerAt = millis() | 1;
+    if (_toastUntil) { _toastAt = millis() | 1; _toastFrom = 0; }
+    if (_bannerUntil) { _bannerAt = millis() | 1; _bannerFrom = 0; }
     v->dirty = baked || _toastUntil || _bannerUntil;
     _statusDirty = false;
     return;
   }
-  if (!v->dirty && !_statusDirty) { if (!slideTick()) flowTick(); return; }
+  if (!v->dirty && !_statusDirty) {
+    if (!slideTick()) flowTick();
+    if (!v->dirty) return;                 // (a notice over a picture that isn't there any more: a new one, now)
+  }
   if (v->customRender()) {
-    _sentFlows = false;
+    _sentFlows = _whole = _laid = false;
+    _ovlMoved = 0;
     v->render(_statusDirty);
     v->dirty = false;
     _statusDirty = false;
     return;
   }
   // Only some rows moving (the cards on the home screen): only they are drawn and sent.
-  // Not over a toast or banner, or just after one: those rows need clearing.
   int y0, y1;
-  if (_sentFlows && !_laid && !_statusDirty && !overlayActive() && flow::wanted() && v->movingRows(y0, y1)) {
+  if (_sentFlows && !_laid && !_statusDirty && !fx::active() && (_whole || !overlayActive()) && flow::wanted() && v->movingRows(y0, y1)) {
     const uint32_t us = micros();
+    const uint8_t ovl = _ovlMoved;
+    _ovlMoved = 0;
+    liftOverlays();
     v->drawMoving(_canvas);
+    layOverlays();
     _d->startWrite();
-    for (int y = y0; y < y1; y += flow::BAND) sendBand(y, min(flow::BAND, y1 - y), 0);
+    sendRows(y0, y1);
+    for (int i = 0; i < 2; i++) if (ovl >> i & 1) sendRows(OVL_Y0[i], OVL_Y1[i]);
     _d->endWrite();
     slideN++; slideUs += micros() - us;
     v->dirty = false;
     return;
   }
+  _canvas.clearClipRect();
   _canvas.fillScreen(_t->bg);
   if (!v->isLock()) drawStatusBar(_canvas, *_t);
   v->draw(_canvas);
-  drawOverlays(_canvas);
+  _ovlMoved = 0;
+  _kept[0] = _kept[1] = false;
+  layOverlays();
+  const bool sparks = fx::active();
   fx::draw(_canvas);
   const int sx = fx::shakeX();                        // a failed send shakes the screen
   if (sx) _d->fillRect(sx > 0 ? 0 : L::W + sx, 0, abs(sx), L::H, _t->bg);
-  _laid = overlayActive() || sx;
+  _laid = sparks || sx || (_bannerUntil && !_kept[0]) || (_toastUntil && !_kept[1]);
   sendCanvas(sx);
   _whole = !_laid;
   v->dirty = false;

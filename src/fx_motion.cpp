@@ -104,6 +104,8 @@ void rollText(lgfx::LovyanGFX& g, const char* now, const char* was, float p, int
   const int x0 = xRight - g.textWidth(now);
   if (p >= 1 || y < cy0 || y + h > cy1) { g.drawString(now, x0, y); return; }
   const int slide = (int)lroundf(h * easeOut(p)) * (dir >= 0 ? 1 : -1);      // up for a bigger number
+  int32_t cx, cy, cw0, ch0;                         // the clip as it was, back after each of them: left behind, it cut
+  g.getClipRect(&cx, &cy, &cw0, &ch0);              // the bar and a banner off every picture from there on
   char one[2] = {0, 0};
   int x = xRight;
   for (int k = 1; k <= n; k++) {                    // from the right, where the digits line up
@@ -116,7 +118,7 @@ void rollText(lgfx::LovyanGFX& g, const char* now, const char* was, float p, int
     g.drawString(one, x, y + (dir >= 0 ? h : -h) - slide);
     one[0] = old;
     g.drawString(one, x + (cw - (int)g.textWidth(one)) / 2, y - slide);
-    g.setClipRect(0, cy0, g.width(), cy1 - cy0);
+    g.setClipRect(cx, cy, cw0, ch0);
   }
 }
 

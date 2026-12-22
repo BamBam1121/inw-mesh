@@ -1,6 +1,6 @@
 // Backspace held down: what is typed goes a letter at a time, then a word at a time, as on
 // a phone. Only text: an empty box stays open, and a press that left one screen doesn't go
-// on erasing in the one under it.
+// on erasing in the one under it, nor one that let go of a picked message in the text below.
 #pragma once
 #include "ui.h"
 
@@ -11,7 +11,8 @@ public:
   // A backspace was just pressed, with this screen up before it was acted on. already: the
   // keyboard itself says it has been held a while (the M9), so words straight away.
   void pressed(View* on, bool already = false) {
-    _on = on;
+    int n = 0;
+    _on = on && on->typed(n) && n > 0 ? on : nullptr;
     _at = millis() - (already ? WORDS_AFTER_MS : 0);
     _next = millis() + (already ? WORD_MS : START_MS);
   }

@@ -118,7 +118,8 @@ inline uint32_t idOf(const void* p, size_t n) {
 }
 
 // Text ending at xRight whose characters roll over from `was` (p: 0..1; dir > 0: up).
-// Only the ones that changed move. Clipped to its own line; the clip is `cy0`..`cy1` after.
+// Only the ones that changed move. Clipped to its own line; not at all where that would reach
+// past `cy0`..`cy1`.
 void rollText(lgfx::LovyanGFX& g, const char* now, const char* was, float p, int dir, int xRight, int y, int cy0, int cy1);
 
 // What changed between two frames of W x H, as the rows [y0, y1). False: nothing did.

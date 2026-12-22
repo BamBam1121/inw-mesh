@@ -73,7 +73,9 @@ public:
         if (target == _level) { _fading = false; return; }
         _fadeFrom = _level;
         _fadeTo   = target;
-        _fadeMs   = durationMs ? durationMs : 1;
+        // Up is one step: setLevel goes by way of off each time, and a fade up over a quarter
+        // of a second was the light blinking at every level of it.
+        _fadeMs   = durationMs && target < _level ? durationMs : 1;
         _fadeAt   = millis();
         _fading   = true;
     }
@@ -89,11 +91,6 @@ public:
     void setNow(uint8_t level) { _fading = false; setLevel(level); }   // cancels any fade
 
 private:
-    // Stepping only goes down, so climbing means wrapping through 16.
-    uint8_t pulsesTo(uint8_t target) const {
-        return (uint8_t)((MAX_LEVEL + _level - target) % MAX_LEVEL);
-    }
-
     static constexpr uint32_t OFF_US   = 3000;  // low this long = shut down (chip: > 2.5 ms)
     static constexpr uint32_t ON_US    = 50;    // first high after shutdown, before counting
     static constexpr uint32_t PULSE_US = 2;     // each low and high (chip: 0.5 .. 500 us)

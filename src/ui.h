@@ -23,6 +23,19 @@ namespace L {
   constexpr int ROW_H = 20;
 }
 
+// A clip inside the one already set, which is back afterwards: when only some rows of a screen
+// are drawn (View::drawRows) they are drawn under one, and clearing it would let the rest out.
+struct ClipIn {
+  ClipIn(Canvas& c, int nx, int ny, int nw, int nh) : g(c) {
+    g.getClipRect(&x, &y, &w, &h);
+    const int l = max<int>(x, nx), t = max<int>(y, ny);
+    g.setClipRect(l, t, max(0, min<int>(x + w, nx + nw) - l), max(0, min<int>(y + h, ny + nh) - t));
+  }
+  ~ClipIn() { g.setClipRect(x, y, w, h); }
+  Canvas& g;
+  int32_t x, y, w, h;
+};
+
 class View {
 public:
   virtual ~View() {}
@@ -61,6 +74,10 @@ public:
   // of a whole picture's time. Asked on every pass while nothing is dirty; 0: all at rest.
   virtual int slideRows(int (&y)[4]) { return 0; }
   virtual void drawRows(Canvas& g, int y0, int y1) { draw(g); }    // clipped to them already
+  // ...and rows of the last picture that are only somewhere else now (a chat scrolled): they
+  // go from y0..y1 by dy within it, and what slideRows gave is drawn over that. Asked after it.
+  struct Shift { int y0 = 0, y1 = 0, dy = 0; };
+  virtual Shift shifted() { return Shift(); }
   virtual bool wantsAllKeys() { return false; }  // don't treat letters as shortcuts
   bool dirty = true;
 };
@@ -95,7 +112,7 @@ public:
   // transition to reveal (or collapse) the real picture.
   void compose(bool overlays = true);
 
-  Canvas& canvas() { return _canvas; }
+  Canvas& canvas() { _whole = false; return _canvas; }    // whoever asks may draw on it: no longer the last picture
   int slideCanvas(int (&y)[4]);                  // the top view's slideRows(), drawn into the canvas
   uint32_t slideN = 0, slideUs = 0;              // pictures of only the moving rows, and the time they took
   uint32_t flowRounds = 0;                       // times the colours have gone on by themselves
@@ -113,6 +130,7 @@ private:
   int _depth = 0;
   char _toast[64] = "";
   uint32_t _toastUntil = 0, _toastAt = 0;
+  float _toastFrom = 0, _bannerFrom = 0;         // how far in it was when it was (re)started
   char _bannerTitle[48] = "", _bannerText[128] = "";
   uint32_t _bannerUntil = 0, _bannerAt = 0;
   bool _statusDirty = true;
@@ -124,11 +142,21 @@ private:
   void sendCanvas(int dx = 0);
   void flowTick();
   bool slideTick();
-  bool _whole = false;                           // the canvas holds the last picture sent, as it was drawn
+  int drawSlide(int n, int (&y)[4]);
+  void sendRows(int y0, int y1);
+  bool _whole = false;                           // the canvas holds the last picture sent (and what was under a notice is kept)
+  // The banner (0) and the toast (1): the rows each can reach, and those rows as they are
+  // without it. So one that comes, moves or goes is only its own rows sent again.
+  static constexpr int OVL_Y0[2] = {0, L::H - 56}, OVL_Y1[2] = {74, L::H};
+  void layOverlays();
+  void liftOverlays();
+  uint16_t* _under = nullptr;                    // PSRAM
+  bool _kept[2] = {false, false};
+  uint8_t _ovlMoved = 0;                         // bits: that one is not where the last picture has it
   void sendBand(int y, int rows, int dx);
   uint16_t* _band = nullptr;                     // two of them: one is on its way out while the next is made
   uint8_t _bandI = 0;
-  bool _laid = false;                            // a toast, banner or shake was in the last picture
+  bool _laid = false;                            // a shake was in the last picture, or a notice with nothing kept under it
   bool _sentFlows = false, _oldFlows = false;    // the last picture sent, and the one a change starts from, had them
   uint32_t _flowAt = 0;                          // when this round of them began
 public:
