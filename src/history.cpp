@@ -556,6 +556,39 @@ uint16_t History::conversations(ConvKey* out, uint16_t max) {
   return n;
 }
 
+const History::Chat* History::chats(uint16_t& n) {
+  if (_chats && _chatsGen == gen) { n = _chatsN; return _chats; }
+  n = 0;
+  if (!_chats) _chats = (Chat*)heap_caps_malloc(CHATS_MAX * sizeof(Chat), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!_chats) _chats = (Chat*)malloc(CHATS_MAX * sizeof(Chat));
+  if (!_chats) return nullptr;
+  for (int i = _count - 1; i >= 0; i--) {
+    HistMsg* m = at(i);
+    if (!m->conv.type) continue;
+    Chat* c = nullptr;
+    for (uint16_t j = 0; j < n && !c; j++) if (_chats[j].k == m->conv) c = &_chats[j];
+    if (!c) {
+      if (n >= CHATS_MAX) continue;
+      c = &_chats[n++];
+      *c = Chat{m->conv, false, 0, 0, readMark(m->conv), m};
+    }
+    if (m->id <= c->mark) continue;
+    const bool at = m->flags & HF_MENTION;
+    if (at) c->mention = true;
+    if (!(m->flags & HF_OUT)) { c->unread++; if (at) c->mentions++; }
+  }
+  _chatsN = n;
+  _chatsGen = gen;
+  return _chats;
+}
+
+const History::Chat* History::chat(const ConvKey& k) {
+  uint16_t n;
+  const Chat* c = chats(n);
+  for (uint16_t i = 0; i < n; i++) if (c[i].k == k) return &c[i];
+  return nullptr;
+}
+
 void History::saveReads() {
   if (inwQueueReplace(READS_PATH, (const uint8_t*)_reads, sizeof(ReadMark) * _readCount)) return;
   File f = SPIFFS.open(READS_PATH, FILE_WRITE);

@@ -458,7 +458,7 @@ private:
       n.type = c.type;
       n.lat = c.gps_lat / 1e6; n.lon = c.gps_lon / 1e6;
       if (fabs(n.lat) > 85 || fabs(n.lon) > 180) continue;
-      n.dist = me ? (float)app::distanceKm(mla, mlo, n.lat, n.lon) : -1.0f;
+      n.dist = me ? app::quickKm((int32_t)(mla * 1e6), (int32_t)(mlo * 1e6), c.gps_lat, c.gps_lon) : -1.0f;
       n.wx = lon2x(n.lon, 0); n.wy = lat2y(n.lat, 0);
       _nodes.push_back(n);
     }

@@ -125,6 +125,19 @@ public:
 
   // Distinct conversations that have messages, most recent first.
   uint16_t conversations(ConvKey* out, uint16_t max);
+  // The same with what a list shows of each, from one walk through the messages. Asked a chat
+  // at a time (last, unread, hasMention) it was three walks a chat, a hundred for a full list,
+  // on every message, status change and copy heard. Kept until something changes.
+  struct Chat {
+    ConvKey k;
+    bool mention;                  // an unread one mentions this node
+    uint16_t unread, mentions;     // mentions: of the unread ones
+    uint32_t mark;                 // readMark
+    HistMsg* last;
+  };
+  static constexpr uint16_t CHATS_MAX = 128;
+  const Chat* chats(uint16_t& n);
+  const Chat* chat(const ConvKey& k);      // nullptr: no messages
 
   uint32_t gen = 1;             // bumps on any change, for views to redraw
   uint16_t size() const { return _count; }
@@ -155,6 +168,10 @@ private:
   void saveRegions();
   char* regionOf(const HistMsg* m) { return _rgn ? _rgn + (m - _ring) * REGION_LEN : nullptr; }
   char* _rgn = nullptr;       // REGION_LEN bytes each, beside _ring, same index
+
+  Chat* _chats = nullptr;
+  uint16_t _chatsN = 0;
+  uint32_t _chatsGen = 0;
 
   HistMsg* _ring = nullptr;
   uint16_t _head = 0, _count = 0;

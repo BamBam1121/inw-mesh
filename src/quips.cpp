@@ -223,7 +223,7 @@ static bool liveLine(int which, char* out, size_t cap) {
     if (clock && c.lastmod && now - c.lastmod < 86400) heardDay++;
     if (c.lastmod > newestAt) { newestAt = c.lastmod; strlcpy(newest, c.name, sizeof(newest)); }
     if (haveMe && (c.gps_lat || c.gps_lon)) {
-      const float d = (float)app::distanceKm(mlat, mlon, c.gps_lat / 1e6, c.gps_lon / 1e6);
+      const float d = app::quickKm((int32_t)(mlat * 1e6), (int32_t)(mlon * 1e6), c.gps_lat, c.gps_lon);
       if (d > farKm && d < 1000) { farKm = d; strlcpy(farName, c.name, sizeof(farName)); }
     }
   }

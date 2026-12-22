@@ -2,6 +2,7 @@
 
 #pragma once
 #include <Arduino.h>
+#include <math.h>
 #include "ui.h"
 #include "settings.h"
 #include "themestore.h"   // themes.h, and the owner's own
@@ -40,6 +41,7 @@ namespace app {
   void     applyHaptics();
   void     keysPump();               // read the keyboard now, into the queue the loop takes keys from (fx calls it each frame)
   bool     pressedSince(bool begin);  // true: notes what is held now. false: has anything been pressed since, or the wheel turned? It stays there for the loop
+  bool     dark();                   // the screen is off, and nothing is being got ready for it: a list need not keep up
   bool     screenChangesAnimate();   // the themes' animations between screens (Settings > Display)
   void     setScreenChangesAnimate(bool on);
   // Signal bars (Settings > Display). Sizes: 0 off, 1 small, 2 large.
@@ -69,6 +71,13 @@ namespace app {
   uint8_t  locPrecision();             // position sent to others: 0 exact, 1 ~100 m, 2 ~500 m, 3 ~1 km
   void     setLocPrecision(uint8_t p);
   double   distanceKm(double lat1, double lon1, double lat2, double lon2);
+  // Good to a few metres, in the chip's own floats, from millionths of a degree. For going
+  // through all the contacts: distanceKm's doubles are worked out in software.
+  inline float quickKm(int32_t lat1, int32_t lon1, int32_t lat2, int32_t lon2) {
+    constexpr float R = (float)(M_PI / 180e6);
+    const float a = sinf((lat2 - lat1) * R / 2), b = sinf((lon2 - lon1) * R / 2);
+    return 12742.0f * asinf(sqrtf(fminf(1.0f, a * a + cosf(lat1 * R) * cosf(lat2 * R) * b * b)));
+  }
   const char* fmtDistance(double km);
   // Open things from anywhere (defined in the view files).
   void openChats();

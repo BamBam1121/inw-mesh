@@ -12,7 +12,7 @@ struct CRow {
   uint8_t type, flags, pathLen;
   uint32_t lastmod;
   int32_t lat, lon;
-  float distKm;
+  float distKm;                    // -1: nobody knows where; -2: not worked out yet
 };
 
 static const char* kindName(uint8_t t) {
@@ -91,19 +91,30 @@ public:
 
   ContactListView() {
     _rows = (CRow*)heap_caps_malloc(sizeof(CRow) * MAX_CONTACTS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    _order = (Place*)heap_caps_malloc(sizeof(Place) * MAX_CONTACTS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     rebuild();
   }
-  ~ContactListView() override { free(_rows); }
+  ~ContactListView() override { free(_rows); free(_order); }
   bool wantsAllKeys() override { return true; }
   void resume() override { rebuild(); dirty = true; }
 
   void tick() override {
-    if (g_node && g_node->contactsGen() != _gen && millis() - _built > 2000) { rebuild(); dirty = true; }
-    else if (millis() - _built > 30000) { rebuild(); dirty = true; }     // "ago" columns age
+    if (app::dark()) return;                 // nobody looks: once, when it is lit again
+    const uint32_t now = millis(), age = now - _built;
+    // Not under a highlight on the move, as long as it keeps going: ten seconds.
+    const bool moving = now - _movedAt < 800;
+    if (g_node && g_node->contactsGen() != _gen && age > (moving ? 10000 : 2000)) { rebuild(); dirty = true; }
+    else if (now - _agedAt > 30000) {        // the "ago" columns, worked out as they are drawn
+      _agedAt = now;
+      if (!byDistance()) for (int i = 0; i < _n; i++) _rows[i].distKm = -2;      // this device may have moved
+      else if (!moving) rebuild();
+      dirty = true;
+    }
   }
   void rotate(int d) override {
     const int n = _n + 2;                  // two control rows first
     _focus = constrain(_focus + d, 0, n - 1);   // stop at the ends; a wheel flick used to wrap past them
+    _movedAt = millis();
     follow();
     if (!_hl.go(_focus - 2, _scroll)) dirty = true;
   }
@@ -124,7 +135,7 @@ public:
     if (_focus == 0) { _type = (_type + 1) % F_COUNT; rebuild(); dirty = true; return; }
     if (_focus == 1) { _sort = (_sort + 1) % S_COUNT; rebuild(); dirty = true; return; }
     const int i = _focus - 2;
-    if (i < _n) app::openContactDetail(_rows[i].pub);
+    if (i < _n) app::openContactDetail(row(i).pub);
   }
 
   void draw(Canvas& g) override {
@@ -157,10 +168,14 @@ public:
     // The highlight lies under the rows: their words are written straight over it.
     if (sel >= 0 && sel < _n) { g.fillRect(0, _hl.y(), L::W, rowH, t.focus); g.fillRect(0, _hl.y(), 3, rowH, t.green); }
     for (int i = _scroll; i < _n && i < _scroll + visible; i++) {
-      const CRow& r = _rows[i];
+      CRow& r = row(i);
       const int y = top + (i - _scroll) * rowH;
       const bool on = i == sel;
       if (y >= _hi || y + rowH <= _lo) continue;
+      if (r.distKm == -2) {
+        double la, lo;
+        r.distKm = (r.lat || r.lon) && app::myPosition(la, lo) ? (float)app::distanceKm(la, lo, r.lat / 1e6, r.lon / 1e6) : -1.0f;
+      }
       drawAvatar(g, 22, y + rowH / 2, 12, r.name, r.type);
       char nm[40];
       sanitize(r.name, nm, sizeof(nm) - 4);
@@ -205,18 +220,22 @@ private:
     return true;
   }
 
+  bool byDistance() const { return _type == NEAR || _sort == DISTANCE; }
+
   void rebuild() {
     // The highlight stays on the person, not on the row number: an advert re-sorts the
     // list, and a press then opened whoever had moved there.
     uint8_t held[32];
     const bool holding = _focus > 2 && _focus - 2 < _n && _rows;
-    if (holding) memcpy(held, _rows[_focus - 2].pub, 32);
+    if (holding) memcpy(held, row(_focus - 2).pub, 32);
     _n = 0;
     _built = millis();
-    if (!g_node || !_rows) return;
+    if (!g_node || !_rows || !_order) return;
     _gen = g_node->contactsGen();
     double mlat = 0, mlon = 0;
-    const bool haveMe = app::myPosition(mlat, mlon);
+    const bool where = byDistance(), haveMe = where && app::myPosition(mlat, mlon);
+    const int32_t myLat = (int32_t)(mlat * 1e6), myLon = (int32_t)(mlon * 1e6);
+    const uint8_t s = _type == NEAR ? (uint8_t)DISTANCE : _sort;
     ContactsIterator it = g_node->startContactsIterator();
     ContactInfo c;
     while (it.hasNext(g_node, c) && _n < MAX_CONTACTS) {
@@ -226,29 +245,35 @@ private:
       strlcpy(r.name, c.name, sizeof(r.name));
       r.type = c.type; r.flags = c.flags; r.pathLen = c.out_path_len;
       r.lastmod = c.lastmod; r.lat = c.gps_lat; r.lon = c.gps_lon;
-      r.distKm = (haveMe && (c.gps_lat || c.gps_lon))
-                   ? (float)app::distanceKm(mlat, mlon, c.gps_lat / 1e6, c.gps_lon / 1e6) : -1.0f;
+      r.distKm = !where ? -2.0f : haveMe && (c.gps_lat || c.gps_lon) ? app::quickKm(myLat, myLon, c.gps_lat, c.gps_lon) : -1.0f;
       if (_type == NEAR && (r.distKm < 0 || r.distKm > 50)) continue;
+      // What it is sorted by, smallest first: the latest, the nearest, or how the name begins.
+      Place& p = _order[_n];
+      p.i = _n; p.fav = c.flags & 1;
+      if (s == NAME) { p.key = 0; for (int k = 0, on = 1; k < 4; k++) { on = on && r.name[k]; p.key = p.key << 8 | (on ? (uint8_t)tolower((uint8_t)r.name[k]) : 0); } }
+      else if (s == DISTANCE) p.key = r.distKm < 0 ? UINT32_MAX : (uint32_t)(r.distKm * 1000);
+      else p.key = ~r.lastmod;
       _n++;
     }
-    const uint8_t s = _type == NEAR ? (uint8_t)DISTANCE : _sort;
-    std::sort(_rows, _rows + _n, [s](const CRow& a, const CRow& b) {
-      if ((a.flags & 1) != (b.flags & 1)) return (a.flags & 1) > (b.flags & 1);   // favourites first
-      if (s == NAME) return strcasecmp(a.name, b.name) < 0;
-      if (s == DISTANCE) {
-        if ((a.distKm < 0) != (b.distKm < 0)) return b.distKm < 0;
-        return a.distKm < b.distKm;
-      }
-      return a.lastmod > b.lastmod;
+    // The places are sorted, not the rows: those are ten times the size, in the slow memory.
+    const CRow* rows = _rows;
+    std::sort(_order, _order + _n, [s, rows](const Place& a, const Place& b) {
+      if (a.fav != b.fav) return a.fav > b.fav;                 // favourites first
+      if (a.key != b.key) return a.key < b.key;
+      if (s == NAME) if (const int d = strcasecmp(rows[a.i].name, rows[b.i].name)) return d < 0;
+      return a.i < b.i;
     });
-    if (holding) for (int i = 0; i < _n; i++) if (!memcmp(_rows[i].pub, held, 32)) { _focus = i + 2; break; }
+    if (holding) for (int i = 0; i < _n; i++) if (!memcmp(row(i).pub, held, 32)) { _focus = i + 2; break; }
     if (_focus > _n + 1) _focus = _n + 1;
   }
 
+  struct Place { uint32_t key; uint16_t i; uint8_t fav; };
+  CRow& row(int i) { return _rows[_order[i].i]; }
   CRow* _rows = nullptr;
+  Place* _order = nullptr;                       // the rows' order
   int _n = 0, _focus = 2, _scroll = 0;
   uint8_t _type = ALL, _sort = RECENT;
-  uint32_t _gen = 0, _built = 0;
+  uint32_t _gen = 0, _built = 0, _movedAt = 0, _agedAt = millis();
   int _lo = 0, _hi = L::H;                       // the rows of the screen being drawn
   motion::RowMark _hl{TOP, ROW, TOP + ROW * SHOWN};
   String _filter;

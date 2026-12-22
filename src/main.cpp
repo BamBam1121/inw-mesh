@@ -203,13 +203,14 @@ static bool channelJoined(const ConvKey& k) {
 // nothing; one set to @mentions only (itself, or a channel under Settings >
 // Notifications > "only when @mentioned" or with channel notifications off) adds only
 // the messages that mention this node. The Messages list still shows every unread one.
-static uint16_t countedUnread(const ConvKey& k) {
-  if (k.type == CONV_CHANNEL && !channelJoined(k)) return 0;
+static uint16_t countedUnread(const History::Chat& c) {
+  const ConvKey& k = c.k;
+  if (!c.unread || (k.type == CONV_CHANNEL && !channelJoined(k))) return 0;
   const uint8_t mode = notifyMode(k);
   if (mode == NM_MUTED) return 0;
   const bool mentionsOnly = mode == NM_MENTIONS ||
       (mode == NM_DEFAULT && k.type == CONV_CHANNEL && (!ui_settings.notifyChannel || ui_settings.channelMentionsOnly));
-  return mentionsOnly ? history.unreadMentions(k) : history.unread(k);
+  return mentionsOnly ? c.mentions : c.unread;
 }
 
 uint16_t app::unread() {
@@ -218,10 +219,10 @@ uint16_t app::unread() {
   if (gen == history.gen && at && millis() - at < 5000) return cached;
   gen = history.gen;
   at = millis() | 1;
-  ConvKey keys[64];
-  const uint16_t n = history.conversations(keys, 64);
+  uint16_t n;
+  const History::Chat* c = history.chats(n);
   uint16_t total = 0;
-  for (uint16_t i = 0; i < n; i++) total += countedUnread(keys[i]);
+  for (uint16_t i = 0; i < n; i++) total += countedUnread(c[i]);
   cached = total;
   return cached;
 }
@@ -627,6 +628,8 @@ static bool nextKey(KeyEvent& ev) {
   return keyboard.read(ev);
 }
 
+static bool s_waking = false;             // the first picture of a wake is being made
+bool app::dark() { return dimmer.asleep() && !s_waking; }
 bool app::animationsOk() { return s_uiReady && !dimmer.asleep() && !s_panelOff; }
 
 // The side button waking the screen: the theme's turn-on animation, revealing
@@ -635,11 +638,13 @@ static void screenWakeAnimated() {
   power::updateCpu(false);          // ECO: full speed before the wake animation (no-op otherwise)
   panelWake();
   nav.cancelTransition();                        // the wake animation is the transition
+  s_waking = true;
   nav.tick();                                    // let the top view catch up (the clock, say)
+  s_waking = false;
   nav.compose();
   display.fillScreen(TFT_BLACK);
   dimmer.wakeInstant();
-  fx::screenOn(nav.canvas());
+  fx::screenOn(nav.asShown());
   nav.invalidate();
 }
 
@@ -2566,7 +2571,7 @@ void loop() {
       // Like a phone: a tap of the side button locks and turns the screen off,
       // with the theme's turn-off animation.
       nav.compose();
-      fx::screenOff(nav.canvas());
+      fx::screenOff(nav.asShown());
       dimmer.sleepInstant();                     // dark first, so locking doesn't animate unseen
       app::lock();
     } else {
