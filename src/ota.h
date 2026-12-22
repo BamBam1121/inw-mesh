@@ -22,6 +22,7 @@ namespace ota {
     char version[16] = "";
     char notes[120] = "";
     uint32_t size = 0;
+    uint8_t sha[32] = {};      // of the file this check found; one shared by all checks mixed up two feeds
     char error[48] = "";
   };
 

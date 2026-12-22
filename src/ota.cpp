@@ -37,7 +37,6 @@ static const uint8_t RELEASE_KEY[32] = {
   0x47, 0xb2, 0xec, 0xe6, 0xa6, 0x00, 0x56, 0xa2, 0xb7, 0x8f, 0x97, 0x29, 0xef, 0xb4, 0x9b, 0x12,
 };
 
-static uint8_t s_sha[32];                // from the last good check
 #ifndef OTA_BOARD
 static uint8_t s_sig[64];
 #endif
@@ -158,7 +157,7 @@ Info check(bool beta) {
   // signatures, so no pager - however old its firmware - can take one for its own;
   // and the pager's ota.json has no sig3, so this board never takes the pager's.
   uint8_t sig3[64];
-  if (!info.version[0] || !info.size || !fromHex(doc["sha256"] | "", s_sha, 32) || !fromHex(doc["sig3"] | "", sig3, 64)) {
+  if (!info.version[0] || !info.size || !fromHex(doc["sha256"] | "", info.sha, 32) || !fromHex(doc["sig3"] | "", sig3, 64)) {
     strlcpy(info.error, doc["sig2"].is<const char*>() ? "update is not for this device" : "update info incomplete",
             sizeof(info.error));
     return info;
@@ -169,7 +168,7 @@ Info check(bool beta) {
   uint8_t msg3[sizeof(PREFIX3) - 1 + 32 + sizeof(tail)];
   size_t m3 = 0;
   memcpy(msg3, PREFIX3, sizeof(PREFIX3) - 1); m3 += sizeof(PREFIX3) - 1;
-  memcpy(msg3 + m3, s_sha, 32); m3 += 32;
+  memcpy(msg3 + m3, info.sha, 32); m3 += 32;
   if (tl > 0 && tl < (int)sizeof(tail)) { memcpy(msg3 + m3, tail, tl); m3 += tl; }
   if (tl <= 0 || tl >= (int)sizeof(tail) || !ed25519_verify(sig3, msg3, m3, RELEASE_KEY)) {
     strlcpy(info.error, "update is not for this device", sizeof(info.error));
@@ -177,7 +176,7 @@ Info check(bool beta) {
     return info;
   }
 #else
-  if (!info.version[0] || !info.size || !fromHex(doc["sha256"] | "", s_sha, 32) || !fromHex(doc["sig"] | "", s_sig, 64)) {
+  if (!info.version[0] || !info.size || !fromHex(doc["sha256"] | "", info.sha, 32) || !fromHex(doc["sig"] | "", s_sig, 64)) {
     strlcpy(info.error, "update info incomplete", sizeof(info.error));
     return info;
   }
@@ -194,9 +193,9 @@ Info check(bool beta) {
   uint8_t msg[sizeof(PREFIX) - 1 + 32 + sizeof(tail)];
   size_t ml = 0;
   memcpy(msg, PREFIX, sizeof(PREFIX) - 1); ml += sizeof(PREFIX) - 1;
-  memcpy(msg + ml, s_sha, 32); ml += 32;
+  memcpy(msg + ml, info.sha, 32); ml += 32;
   memcpy(msg + ml, tail, tl); ml += tl;
-  if (tl <= 0 || tl >= (int)sizeof(tail) || !ed25519_verify(s_sig, s_sha, 32, RELEASE_KEY) ||
+  if (tl <= 0 || tl >= (int)sizeof(tail) || !ed25519_verify(s_sig, info.sha, 32, RELEASE_KEY) ||
       !ed25519_verify(sig2, msg, ml, RELEASE_KEY)) {
     strlcpy(info.error, "update signature is not valid", sizeof(info.error));
     logs.add(LOG_WARN, "ota: bad signature on %s, ignored", info.version);
@@ -254,7 +253,7 @@ const char* install(const Info& info) {
   mbedtls_sha256_free(&sha);
   inwProgress(nullptr, 0, 0);
   if (!ok || got != len) { Update.abort(); return "download interrupted, nothing changed"; }
-  if (memcmp(digest, s_sha, 32) != 0) {
+  if (memcmp(digest, info.sha, 32) != 0) {
     Update.abort();
     logs.add(LOG_WARN, "ota: hash mismatch on %s, discarded", info.version);
     return "download was corrupted, nothing changed";

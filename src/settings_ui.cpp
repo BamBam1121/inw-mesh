@@ -36,6 +36,15 @@ extern void joinChannelFlow();
 
 static NodePrefs& P() { return g_node->prefs(); }
 
+// The mark "start fresh" leaves (dataio.cpp): missing contacts are missing on purpose.
+static void markForgotten(bool on) {
+  Preferences p;
+  if (!p.begin("inw-fresh", false)) return;
+  if (on) { p.putUChar("fresh", 1); p.putUChar("noimp", 1); }
+  else { p.remove("fresh"); p.remove("noimp"); }
+  p.end();
+}
+
 // Radios stay off while battery saver is on; say why instead of silently ignoring.
 static bool saverBlocks() {
   if (!power::saver()) return false;
@@ -984,7 +993,7 @@ static void backupsMenu() {
   m->action("restore messages", [] {
     confirm("Restore messages?", "looks through every copy on the device and the sd card and puts back any missing, then restarts", [] {
       History::requestRescue();
-      nav.toast("restarting to restore");
+      nav.busy("restarting to restore");
       delay(800);
       app::reboot();
     });
@@ -993,9 +1002,10 @@ static void backupsMenu() {
     confirm("Restore from SD?", "replaces contacts + channels with /inw on the card, then reboots", [] {
       if (!sdMount() || !SD.exists("/inw/contacts3")) { nav.toast("no /inw backup on sd"); return; }
       inwStoreFlush(10000);   // a queued save landing after the removes would undo them
-      SPIFFS.remove("/contacts3.bak"); SPIFFS.remove("/channels2.bak");
-      SPIFFS.remove("/contacts3"); SPIFFS.remove("/channels2");
-      nav.toast("restoring, rebooting");
+      markForgotten(false);
+      SPIFFS.remove("/contacts3.bak"); SPIFFS.remove("/contacts3");
+      if (SD.exists("/inw/channels2")) { SPIFFS.remove("/channels2.bak"); SPIFFS.remove("/channels2"); }
+      nav.busy("restoring, rebooting");
       delay(800);
       app::rebootDiscard();   // importBeforeNode() pulls the mirror back in on boot
     });
@@ -1137,19 +1147,33 @@ static void systemMenu() {
   m->action("power off", [] { app::powerOffPrompt(); });
   m->action("reset screen/sound settings", [] {
     confirm("Reset UI settings?", "mesh identity, contacts and channels are kept", [] {
-      const uint8_t done = ui_settings.importDone;
+      // Screen and sound only: where it is, the first-start answers, the quick replies and
+      // what it has learned about charging stay.
+      const UiSettings was = ui_settings;
       ui_settings = UiSettings();
-      ui_settings.importDone = done;
+      ui_settings.importDone = was.importDone;
+      ui_settings.lastSdBackup = was.lastSdBackup;
+      ui_settings.setupDone = was.setupDone;
+      ui_settings.tzZone = was.tzZone; ui_settings.tzMinutes = was.tzMinutes;
+      ui_settings.miles = was.miles;
+      ui_settings.wifiOn = was.wifiOn; ui_settings.ble = was.ble; ui_settings.gpsOn = was.gpsOn;   // as the radios are now
+      memcpy(ui_settings.quick, was.quick, sizeof(was.quick));
+      memcpy(ui_settings.unplugMin, was.unplugMin, sizeof(was.unplugMin));
+      ui_settings.unplugPos = was.unplugPos;
       ui_settings.save();
+      app::applyTheme();
       app::applyDisplay(); app::applySound(); app::applyHaptics();
       nav.toast("defaults restored");
     });
   });
   m->action("forget all contacts (keeps key)", [] {
-    confirm("Forget ALL contacts?", "backed up to sd first. your identity is kept.", [] {
+    confirm("Forget ALL contacts?", sdMount() ? "backed up to sd first. your identity is kept."
+                                              : "no sd card, so no backup: this can't be undone. your identity is kept.", [] {
+      nav.busy(sdMount() ? "backing up..." : "one moment...");
       sdBackupNow();          // also waits for any queued save to land
+      markForgotten(true);    // or the next start copies the backup straight back
       SPIFFS.remove("/contacts3"); SPIFFS.remove("/contacts3.bak");
-      nav.toast("rebooting");
+      nav.busy("rebooting");
       delay(800);
       app::rebootDiscard();   // saving on the way out would write them all back
     });

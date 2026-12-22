@@ -346,7 +346,7 @@ bool scanOpen(int i) { return WiFi.encryptionType(i) == WIFI_AUTH_OPEN; }
 bool scanEnterprise(int i) { return WiFi.encryptionType(i) == WIFI_AUTH_WPA2_ENTERPRISE; }
 
 // ---- tile fetching --------------------------------------------------------------------
-struct Req { uint8_t z; int32_t x, y; };
+struct Req { uint8_t z; int32_t x, y; uint32_t at; };
 static QueueHandle_t s_reqQ = nullptr, s_doneQ = nullptr;
 static volatile uint16_t s_ok = 0, s_fail = 0;
 static volatile int s_lastCode = 0;
@@ -434,13 +434,14 @@ static void fetchTask(void*) {
 
 void requestTile(uint8_t z, int32_t x, int32_t y) {
   if (!ui_settings.tileFetch || !connected()) return;
-  for (const Req& q : s_recent) if (q.z == z && q.x == x && q.y == y) return;   // asked recently
+  // Asked in the last 30 s. Not for ever: one that failed was never asked for again.
+  for (const Req& q : s_recent) if (q.at && q.z == z && q.x == x && q.y == y && millis() - q.at < 30000) return;
   if (!s_reqQ) {
     s_reqQ = xQueueCreate(24, sizeof(Req));
     s_doneQ = xQueueCreate(6, sizeof(TileDone));
     xTaskCreatePinnedToCore(fetchTask, "tiles", 8192, nullptr, 1, nullptr, 0);
   }
-  Req r{ z, x, y };
+  Req r{ z, x, y, millis() | 1 };
   if (xQueueSend(s_reqQ, &r, 0) == pdTRUE) {
     s_recent[s_recentHead] = r;
     s_recentHead = (s_recentHead + 1) % 48;

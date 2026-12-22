@@ -221,6 +221,10 @@ public:
   void resend(uint32_t id) {
     HistMsg* m = history.find(id);
     if (!m || !g_node) return;
+    if (_key.type == CONV_CHANNEL ? g_node->findChannelBySecret(_key.id) < 0 : !contact()) {   // or it says "sending" for ever
+      nav.toast(_key.type == CONV_CHANNEL ? "channel no longer exists" : "contact no longer exists");
+      return;
+    }
     char text[168];
     strlcpy(text, m->text, sizeof(text));
     // Sent again as the SAME message, not a new one: the copies heard of every send
@@ -960,6 +964,11 @@ private:
   }
 
   void rebuild() {
+    // The highlight stays on its chat: a new message moves chats to the top, and a press
+    // then opened whichever had slid under it. The top row stays the top row.
+    ConvKey held;
+    const bool holding = _focus > 0 && _focus < _count;
+    if (holding) held = _e[_focus].key;
     _count = 0;
     _hgen = history.gen;
     _cgen = g_node ? g_node->contactsGen() : 0;
@@ -986,6 +995,7 @@ private:
       while (j >= 0 && _e[j].lastId < tmp.lastId) { _e[j + 1] = _e[j]; j--; }
       _e[j + 1] = tmp;
     }
+    if (holding) for (int i = 0; i < _count; i++) if (_e[i].key == held) { _focus = i; break; }
     if (_focus > _count) _focus = _count;
   }
 

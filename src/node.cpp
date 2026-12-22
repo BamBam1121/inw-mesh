@@ -348,6 +348,12 @@ void InwNode::onMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t
 
 void InwNode::onSignedMessageRecv(const ContactInfo& from, mesh::Packet* pkt, uint32_t ts,
                                   const uint8_t* sender_prefix, const char* text) {
+  // The room sends a post again when our ack was lost, up to three times. As with a DM
+  // (above): acked again, counted on the one already shown, not announced again.
+  uint8_t key[4];
+  for (int i = 0; i < 4; i++) key[i] = from.id.pub_key[i] ^ sender_prefix[i];
+  uint32_t hash = 0;
+  if (const uint32_t had = copyOf(key, ts, text, hash)) { history.bumpRepeat(had); return; }
   MyMesh::onSignedMessageRecv(from, pkt, ts, sender_prefix, text);
   // Room server posts: `from` is the room, the author is identified by prefix.
   char who[24];
@@ -360,8 +366,10 @@ void InwNode::onSignedMessageRecv(const ContactInfo& from, mesh::Packet* pkt, ui
   if (!memcmp(sender_prefix, self_id.pub_key, 4)) flags |= HF_OUT;
   uint8_t hp[8];
   const uint8_t hn = pathOf(pkt, hp, sizeof(hp));
-  keepRoute(history.add(ConvKey::contact(from.id.pub_key), flags, (flags & HF_OUT) ? ST_DELIVERED : ST_RECV,
-                        who, text, ts ? ts : getRTCClock()->getCurrentTime(), hopsOf(pkt), (int8_t)(pkt->getSNR() * 4), hp, hn), pkt);
+  const uint32_t id = history.add(ConvKey::contact(from.id.pub_key), flags, (flags & HF_OUT) ? ST_DELIVERED : ST_RECV,
+                        who, text, ts ? ts : getRTCClock()->getCurrentTime(), hopsOf(pkt), (int8_t)(pkt->getSNR() * 4), hp, hn);
+  keepRoute(id, pkt);
+  gotDM(key, ts, hash, id);
   emit(NodeEvent::RoomMsg, &from);
 }
 
@@ -555,7 +563,7 @@ void InwNode::onContactResponse(const ContactInfo& contact, const uint8_t* data,
     emit(NodeEvent::Regions, &contact);
     return;
   }
-  if (_statusTag && len > 4 && (tag == _statusTag || !memcmp(_statusPub, contact.id.pub_key, 4))) {
+  if (_statusTag && len > 4 && tag == _statusTag) {
     struct { uint16_t batt, txq; int16_t nf, rssi; uint32_t recv, sent, air, up, sf, sd, rf, rd;
              uint16_t err; int16_t snr; } s;
     memset(&s, 0, sizeof(s));
@@ -571,7 +579,7 @@ void InwNode::onContactResponse(const ContactInfo& contact, const uint8_t* data,
     emit(NodeEvent::Status, &contact);
     return;
   }
-  if (_telemTag && len > 4 && (tag == _telemTag || !memcmp(_telemPub, contact.id.pub_key, 4))) {
+  if (_telemTag && len > 4 && tag == _telemTag) {
     decodeLpp(&data[4], len - 4, telemetryText, sizeof(telemetryText));
     if (!telemetryText[0]) strlcpy(telemetryText, "no readable sensors", sizeof(telemetryText));
     _telemTag = 0;
@@ -739,8 +747,8 @@ int InwNode::countStale(uint32_t days) {
   const uint32_t cutoff = app::now() - days * 86400UL;
   int n = 0;
   ContactInfo c;
-  for (int i = 0; i < getNumContacts(); i++)
-    if (getContactByIdx(i, c) && isStale(c, cutoff)) n++;
+  ContactsIterator it = startContactsIterator();   // an index loop stops 8 short: the first slots aren't contacts
+  while (it.hasNext(this, c)) if (c.type && isStale(c, cutoff)) n++;
   return n;
 }
 
@@ -750,8 +758,9 @@ int InwNode::forgetStale(uint32_t days) {
   // Collect first: removing shifts the table under an index loop.
   std::vector<std::array<uint8_t, 32>> gone;
   ContactInfo c;
-  for (int i = 0; i < getNumContacts(); i++)
-    if (getContactByIdx(i, c) && isStale(c, cutoff)) {
+  ContactsIterator it = startContactsIterator();
+  while (it.hasNext(this, c))
+    if (c.type && isStale(c, cutoff)) {
       std::array<uint8_t, 32> k;
       memcpy(k.data(), c.id.pub_key, 32);
       gone.push_back(k);
@@ -834,6 +843,15 @@ void InwNode::logTx(mesh::Packet* packet, int len) {
     memmove(_awaitTx, _awaitTx + 1, sizeof(uint32_t) * 3);
     _awaitCount--;
   }
+}
+
+// It never went out: its slot must go, or the next message's echoes count on this one.
+void InwNode::logTxFail(mesh::Packet* packet, int len) {
+  MyMesh::logTxFail(packet, len);
+  const uint8_t t = packet->getPayloadType();
+  if ((t != PAYLOAD_TYPE_GRP_TXT && t != PAYLOAD_TYPE_TXT_MSG) || packet->getPathHashCount() || !_awaitCount) return;
+  memmove(_awaitTx, _awaitTx + 1, sizeof(uint32_t) * 3);
+  _awaitCount--;
 }
 
 void InwNode::logRx(mesh::Packet* packet, int len, float score) {

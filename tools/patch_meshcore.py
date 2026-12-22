@@ -111,6 +111,11 @@ static void inwWriteJob(InwJob& j) {
       inwWaitForLull(deadline);           // and pause if the screen comes on
     }
     if (f) f.close();
+    if (ok) {                             // the tail is written at close, which reports nothing: a full store left a short file
+      File chk = j.fs->open(tmp, "r");
+      ok = chk && chk.size() == j.len;
+      if (chk) chk.close();
+    }
   }
   inwWaitForLull(deadline);             // the swap is seconds of flash work: screen off for it too
   const uint32_t t1 = millis();
@@ -314,7 +319,9 @@ bool inwStoreFlush(uint32_t ms) {
     xSemaphoreTake(inw_mx, portMAX_DELAY);
     bool idle = !inw_busy && !inw_app_len;
     for (auto& q : inw_q) if (q.buf) idle = false;
-    if (inw_blobs) for (int i = 0; i < INW_BLOBS; i++) if (inw_blobs[i].used) idle = false;
+    // Advert blobs still queued don't count (as on the T-Deck): a busy mesh queues them
+    // faster than this store writes them, so "save" could never answer ok and a power
+    // off took its whole 45 s. One being written right now is inw_busy, above.
     xSemaphoreGive(inw_mx);
     inw_user_busy = false;               // a flush means "now": don't wait for a lull
     if (idle) return true;

@@ -2450,7 +2450,7 @@ void loop() {
   int8_t detents = rotary.takeDetents();          // not const: a space-held turn moves the cursor instead
   const bool press = rotary.takePress();
   bool backspace = false, anyKey = false;
-  char chars[16];
+  char chars[24];                 // as many as the keyboard queue holds
   uint8_t nchars = 0;
   KeyEvent ev;
   // Space held while the wheel turns moves the text cursor (chats.cpp), like a phone's
@@ -2460,7 +2460,7 @@ void loop() {
     if (ev.index == KEY_IDX_SPACE) { spaceHeld = ev.pressed; if (ev.pressed) spaceMoved = false; }
     if (!ev.pressed) continue;
     anyKey = true;
-    if (ev.index == KEY_IDX_BACKSPACE) backspace = true;
+    if (ev.index == KEY_IDX_BACKSPACE) { backspace = true; if (nchars < sizeof(chars)) chars[nchars++] = '\b'; }   // in its place among the letters
     else if (ev.ch && nchars < sizeof(chars)) chars[nchars++] = ev.ch;
   }
   // The side (middle) button, like a phone's: a tap sleeps or wakes the screen,
@@ -2545,11 +2545,11 @@ void loop() {
       if (detents) nav.rotate(detents);
       if (press) nav.press();
       for (uint8_t i = 0; i < nchars; i++) {
+        if (chars[i] == '\b') { nav.backspace(); continue; }
         View* v = nav.top();
         if (chars[i] == '\n' && v && !v->wantsAllKeys() && !v->isHome() && !v->isLock()) nav.press();
         else nav.key(chars[i]);
       }
-      if (backspace) nav.backspace();
       if (millis() - tIn > 120)
         Serial.printf("[W] input slow: %s on '%s' took %lums\n", what, before, (unsigned long)(millis() - tIn));
     }
@@ -2751,7 +2751,7 @@ void loop() {
     s_kbFlashUntil || s_prefsDirtyAt || s_uiDirtyAt || field::wantsGps();
   power::sleepDiagnosticContext(foregroundReason);
   const uint8_t meshBlock = g_node ? g_node->radioSleepBlock() : 0;
-  const bool radioReceiving = radio_driver.isInRecvMode();
+  const bool radioReceiving = s_radioOk && radio_driver.isInRecvMode();   // no radio found: the driver was never built
   power::sleepDiagnosticMeshContext(meshBlock == 1 ? SleepReason::MeshPoolInvalid :
     meshBlock == 2 ? SleepReason::MeshTxQueue : meshBlock == 3 ? SleepReason::MeshAllocated :
     SleepReason::RadioNotRx);

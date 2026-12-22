@@ -66,7 +66,9 @@ void History::loadLog() {
   File f = SPIFFS.open(LOG_PATH, FILE_READ);
   if (!f) return;
   const size_t fileSize = f.size();
+  size_t good = 0;                 // end of the last whole record
   while (f.available()) {
+    good = f.position();
     char kind;
     if (f.read((uint8_t*)&kind, 1) != 1) break;
     if (kind == 'M' || kind == 'N') {
@@ -106,11 +108,19 @@ void History::loadLog() {
     } else {
       break;   // torn tail from a power cut: keep everything read so far
     }
+    good = f.position();
   }
+  const bool torn = good < fileSize;
   f.close();
   // A message still "sending" when the power went is not going to finish.
   for (uint16_t i = 0; i < _count; i++) if (at(i)->status == ST_SENDING) at(i)->status = ST_FAILED;
   if (fileSize > (size_t)CAP * (sizeof(HistMsg) + 1) * 2) compact();
+  // Records are added at the end of the file: left behind the torn bytes, everything
+  // from now on would be lost at every start.
+  else if (torn && _count) {
+    logs.add(LOG_WARN, "msgs: cut-short log repaired");
+    compact();
+  }
 }
 
 // The log rewritten with only what is in history. The new copy has to be all there
@@ -431,7 +441,10 @@ void History::markRead(const ConvKey& k) {
   for (uint8_t i = 0; i < _readCount; i++) {
     if (_reads[i].k == k) {
       if (_reads[i].id == l->id) return;
-      _reads[i].id = l->id;
+      // To the end: when it is full the one dropped is the one longest unopened, not the
+      // first ever made (Public, whose whole history then turned unread).
+      memmove(_reads + i, _reads + i + 1, sizeof(ReadMark) * (_readCount - i - 1));
+      _reads[_readCount - 1] = { k, l->id };
       saveReads(); gen++;
       return;
     }
@@ -462,6 +475,10 @@ void History::clearAll() {
   inwDropPath(LOG_PATH);          // queued records would recreate what's being cleared
   inwDropPath(READS_PATH);
   SPIFFS.remove(LOG_PATH);
+  // A log that says "all cleared", not no log: with none, the next start copied the card's
+  // back. And a batch already on its way to the file lands before this, so it is cleared too.
+  static const uint8_t X = 'X';
+  inwQueueAppend(LOG_PATH, &X, 1);
   _readCount = 0;
   SPIFFS.remove(READS_PATH);
   gen++;

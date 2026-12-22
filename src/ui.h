@@ -61,7 +61,8 @@ public:
   void toast(const char* msg, uint16_t ms = 2500);
   // Puts a notice on screen right away, before a slow blocking job starts.
   // Shown at once (no slide-in): the caller is about to block.
-  void busy(const char* msg) { toast(msg, 60000); _toastAt = 0; draw(); }
+  // A page change still to be drawn would be drawn instead of the notice: drop it.
+  void busy(const char* msg) { toast(msg, 60000); _toastAt = 0; _trans = 0; draw(); }
   void banner(const char* title, const char* text, uint16_t ms = 4500);
   void invalidate() { if (top()) top()->dirty = true; _statusDirty = true; }
   void statusChanged() { _statusDirty = true; }

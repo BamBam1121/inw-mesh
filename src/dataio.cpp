@@ -385,6 +385,15 @@ static size_t copyFileImpl(fs::FS& from, const char* src, fs::FS& to, const char
   }
   in.close(); out.close();
   if (stopped) { to.remove(tmp); return 0; }   // the old copy stays as it was
+  // The end of a file is only written at close(), which reports nothing; and a read that
+  // failed half way looks like the end of the file. Look at what is really there before
+  // the good copy goes.
+  if (!failed && total) {
+    File chk = to.open(tmp, FILE_READ);
+    const size_t got = chk ? chk.size() : 0;
+    if (chk) chk.close();
+    if (total != size || got != size) { total = 0; failed = got != size; }
+  }
   if (failed && &to == &SD) { sdWriteFailed("copy"); return 0; }   // the card went: not worth a remove
   if (!total) { to.remove(tmp); return 0; }
   to.remove(dst);
@@ -419,7 +428,7 @@ static uint8_t s_fresh = 0;
 // contact's last advert, one file per contact). Everything takes the whole store.
 static const char* const WIPE_DATA[] = {
   "/contacts3", "/contacts3.bak", "/contacts3.tmp", "/channels2", "/channels2.bak", "/channels2.tmp",
-  "/hist.log", "/hist.tmp", "/hist_read.bin", "/hist_route.bin", "/hist_region.bin", "/regions.bin", "/chregion.bin"};
+  "/hist.log", "/hist.tmp", "/hist.keep.log", "/hist_read.bin", "/hist_route.bin", "/hist_region.bin", "/regions.bin", "/chregion.bin"};
 static const char* const WIPE_REST[] = {"/prefs.json", "/identity/_main.id", "/ui.bin"};
 
 static bool wipedAtLevel1(const char* path) {

@@ -136,6 +136,11 @@ private:
   }
 
   void rebuild() {
+    // The highlight stays on the person, not on the row number: an advert re-sorts the
+    // list, and a press then opened whoever had moved there.
+    uint8_t held[32];
+    const bool holding = _focus > 2 && _focus - 2 < _n && _rows;
+    if (holding) memcpy(held, _rows[_focus - 2].pub, 32);
     _n = 0;
     _built = millis();
     if (!g_node || !_rows) return;
@@ -166,6 +171,7 @@ private:
       }
       return a.lastmod > b.lastmod;
     });
+    if (holding) for (int i = 0; i < _n; i++) if (!memcmp(_rows[i].pub, held, 32)) { _focus = i + 2; break; }
     if (_focus > _n + 1) _focus = _n + 1;
   }
 

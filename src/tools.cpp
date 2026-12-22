@@ -240,6 +240,7 @@ void logsPage() {
   }, 2000));
 }
 
+void openGames();   // games.cpp
 void app::openTools() {
   auto* m = new MenuView("Tools");
   m->header("mesh");
@@ -254,6 +255,7 @@ void app::openTools() {
   m->action("packet sniffer", [] { packetLogPage(); });
   m->header("device");
   m->action("gps", [] { gpsPage(); });
+  m->action("games", [] { openGames(); });
   m->action("top header: sensors, IO9", [] { ext::openPage(); });
   m->action("device info", [] { deviceInfoPage(); });
   m->action("log", [] { logsPage(); });
