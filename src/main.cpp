@@ -2655,7 +2655,7 @@ void loop() {
   // Something woke the screen (a message, say): the panel wakes before it is drawn
   // on or lit.
   if (!dimmer.asleep()) panelWake();
-  if (!dimmer.asleep() || nav.overlayActive()) nav.draw();
+  if (!dimmer.asleep()) nav.draw();         // nothing plays in the dark: a banner or an effect either
   if (!dimmer.asleep() && nav.top() && !nav.top()->isLock()) animateBatteryIcon(nav.display(), theme);
   if (!dimmer.asleep() && nav.top() && !nav.top()->isLock() && !nav.overlayActive()) animateSignalIcon(nav.display(), theme);
   lap(5);
