@@ -96,6 +96,7 @@ static FILESYSTEM* inw_blob_fs = nullptr;
 static bool inwQueueBlob(FILESYSTEM* fs, const char* path, const uint8_t* src, uint8_t len);
 static int inwQueuedBlob(const char* path, uint8_t* dest);
 
+extern "C" int inwTidyBlock(void);      // src/store_tidy.c
 static void inwWriteJob(InwJob& j) {
   const uint32_t deadline = millis() + 10UL * 60UL * 1000UL;
   inwWaitForLull(deadline);
@@ -110,6 +111,9 @@ static void inwWriteJob(InwJob& j) {
     if (attempt > 1) {
       Serial.printf("[save] %s failed, retrying (%d of 3)\n", j.path, attempt);
       j.fs->remove(tmp);
+      // No room is the usual reason, on a store full of deleted pages: clear some first. A
+      // pager lost three tries in a row this way, 102 s, and its contacts stayed unsaved.
+      for (int b = 0; b < 160 && inwTidyBlock(); b++) vTaskDelay(pdMS_TO_TICKS(10));
       vTaskDelay(pdMS_TO_TICKS(500));
     }
     File f = j.fs->open(tmp, "w", true);
@@ -139,10 +143,11 @@ static void inwWriteJob(InwJob& j) {
   free(j.buf);
 }
 
-extern "C" int inwTidyBlock(void);      // src/store_tidy.c
+static volatile bool inw_untidy = true;
+bool inwStoreTidied() { return !inw_untidy; }
 static void inwStoreTask(void*) {
   static InwBlob blob;                  // one being written, copied out of the queue
-  bool tidy = true;                     // something was written since the store was last clean
+  volatile bool& tidy = inw_untidy;     // something was written since the store was last clean
   uint32_t tidied = 0, tidyMs = 0;
   for (;;) {
     InwJob job = {};
@@ -351,7 +356,9 @@ void inwDropPath(const char* path) {
 }
 
 // Everything queued is on flash when this returns true.
+void inwBeforeFlush();                  // src/history.cpp
 bool inwStoreFlush(uint32_t ms) {
+  inwBeforeFlush();
   if (!inw_mx) return true;
   const uint32_t t0 = millis();
   for (;;) {

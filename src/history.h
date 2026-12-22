@@ -76,6 +76,8 @@ public:
   static constexpr uint16_t CAP = 800;
   static constexpr uint8_t  READ_MAX = 96;
 
+  void saveSides();               // routes and regions still waiting to be written
+  void tidyTick(bool dark);      // from the loop
   bool begin();
   uint32_t add(const ConvKey& k, uint8_t flags, uint8_t status, const char* sender,
                const char* text, uint32_t ts, uint8_t hops = 0xFF, int8_t snr4 = 0,
@@ -131,7 +133,12 @@ private:
   void writeStatus(const HistMsg& m);
   void loadLog();
   void compact();
-  bool writeWhole();
+  bool writeWhole(bool giveWay = false);
+  void sideDue(uint8_t which);
+  uint8_t _side = 0;
+  uint32_t _sideAt = 0;
+  bool _wantTidy = false;
+  uint32_t _tidyAt = 0;
   uint16_t rescue(bool force);
   void noteCleared(const ConvKey* k, uint32_t ts);
   uint16_t _rescued = 0;

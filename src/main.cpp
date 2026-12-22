@@ -2703,6 +2703,7 @@ void loop() {
   // wake stalled 1.3 s. A timeout-sleep has already been idle far longer than that.
   inwSetUserBusy(!dimmer.asleep() || dimmer.idleFor() < 15000);
   archive::tick(dimmer.asleep());      // messages leaving history go to the SD card in the dark
+  history.tidyTick(dimmer.asleep());
   lap(7);
   const uint32_t total = millis() - tLoop;
   if (total > 150) {

@@ -122,7 +122,7 @@ void History::loadLog() {
   f.close();
   // A message still "sending" when the power went is not going to finish.
   for (uint16_t i = 0; i < _count; i++) if (at(i)->status == ST_SENDING) at(i)->status = ST_FAILED;
-  if (fileSize > (size_t)CAP * (sizeof(HistMsg) + 1) * 2) compact();
+  if (fileSize > (size_t)CAP * (sizeof(HistMsg) + 1) * 2) _wantTidy = true;   // later, in the dark: tidyTick()
   // Records are added at the end of the file: left behind the torn bytes, everything
   // from now on would be lost at every start.
   else if (torn && _count) {
@@ -142,7 +142,41 @@ void History::compact() {
 // The log written afresh from what history holds: put together in memory, written in
 // one go (each write call on this store costs a good fraction of a second, whatever its
 // size), read back for its size, and only then swapped in for the old log.
-bool History::writeWhole() {
+// The log has grown to twice what it needs. It used to be rewritten while starting up: 10 s,
+// and on a store with no room it failed and was tried again at every start (a pager,
+// 2026-12-21). Now once the screen has been dark a while and the deleted pages are cleared.
+bool inwStoreTidied();                  // tools/patch_meshcore.py
+bool inwStoreFlush(uint32_t ms);
+bool inwInputPending();                 // main.cpp
+// Routes and regions of messages: each change rewrote the whole file, 8 s of flash work for
+// every channel message on a busy mesh. Together now, 5 minutes after the first, or before
+// anything that wants all of it on flash (restart, power off, backup, an update).
+void History::sideDue(uint8_t which) {
+  if (!_side) _sideAt = millis();
+  _side |= which;
+}
+void History::saveSides() {
+  const uint8_t s = _side;
+  _side = 0;
+  if (s & 1) saveRoutes();
+  if (s & 2) saveRegions();
+}
+void inwBeforeFlush() { history.saveSides(); }   // tools/patch_meshcore.py, inwStoreFlush()
+
+void History::tidyTick(bool dark) {
+  if (_side && millis() - _sideAt > 300000) saveSides();
+  if (!_wantTidy || !dark || (int32_t)(millis() - _tidyAt) < 0) return;
+  _tidyAt = millis() + 30000;
+  // Nothing may be on its way into the old log when it is replaced.
+  if (millis() < 120000 || !inwStoreTidied() || !inwStoreFlush(1500)) return;
+  const uint32_t t0 = millis();
+  if (writeWhole(true)) {
+    _wantTidy = false;
+    Serial.printf("[history] log tidied in %lums\n", (unsigned long)(millis() - t0));
+  } else _tidyAt = millis() + 600000;
+}
+
+bool History::writeWhole(bool giveWay) {
   size_t n = 0;
   for (uint16_t i = 0; i < _count; i++) if (at(i)->conv.type) n++;
   const size_t want = n * (1 + sizeof(HistMsg));
@@ -162,6 +196,7 @@ bool History::writeWhole() {
   // a store that has seen a lot of churn, where room has to be cleared as it goes.
   size_t wrote = 0;
   while (wrote < want) {
+    if (giveWay && inwInputPending()) break;      // a press: let the screen wake, the old log stays
     const size_t n = min(want - wrote, (size_t)16384);
     const size_t w = f.write(buf + wrote, n);
     wrote += w;
@@ -246,7 +281,7 @@ void History::setRoute(uint32_t id, const uint8_t* hashes, uint8_t sz, uint8_t n
   r->sz = sz;
   r->n = min<uint8_t>(n, Route::MAX);
   memcpy(r->h, hashes, r->n * sz);
-  saveRoutes();
+  sideDue(1);
 }
 
 void History::heardVia(uint32_t id, const uint8_t* hashes, uint8_t sz, uint8_t n) {
@@ -264,7 +299,7 @@ void History::heardVia(uint32_t id, const uint8_t* hashes, uint8_t sz, uint8_t n
   }
   if (!changed) return;
   gen++;
-  saveRoutes();
+  sideDue(1);
 }
 
 const Route* History::route(uint32_t id) {
@@ -308,7 +343,7 @@ void History::setRegion(uint32_t id, const char* name) {
   char* g = m ? regionOf(m) : nullptr;
   if (!g || !name || !*name || !strcmp(g, name)) return;
   strlcpy(g, name, REGION_LEN);
-  saveRegions();
+  sideDue(2);
 }
 
 const char* History::region(uint32_t id) {
