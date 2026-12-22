@@ -49,6 +49,8 @@ public:
   // The theme's colours drift behind it (flow.h). Not where the plain background is part of
   // the picture: a map, a game, a QR code, the lock scenes.
   virtual bool flows() { return !isLock() && !customRender(); }
+  // True: since its last picture only these rows have changed.
+  virtual bool movingRows(int& y0, int& y1) { return false; }
   virtual bool wantsAllKeys() { return false; }  // don't treat letters as shortcuts
   bool dirty = true;
 };
@@ -110,6 +112,7 @@ private:
   void flowTick();
   void sendBand(int y, int rows, int dx);
   uint16_t* _band = nullptr;
+  bool _whole = true;                            // more than the view itself has changed
   bool _sentFlows = false, _oldFlows = false;    // the last picture sent, and the one a change starts from, had them
   int _flowY = 0;                                // the next rows whose colours go on
   uint32_t _flowAt = 0;                          // when this round of them began

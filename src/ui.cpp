@@ -556,8 +556,16 @@ void Nav::sendBand(int y, int rows, int dx) {
 void Nav::sendCanvas(int dx) {
   View* v = top();
   if (!_band) _band = (uint16_t*)heap_caps_malloc((size_t)L::W * flow::BAND * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+  const bool was = _sentFlows;
   _sentFlows = _band && v && v->flows() && flow::wanted();
   if (!_sentFlows) { _canvas.pushSprite(_d, dx, 0); return; }
+  int y0, y1;
+  if (was && !dx && !_whole && !overlayActive() && v->movingRows(y0, y1)) {
+    _d->startWrite();
+    for (int y = y0; y < y1; y += flow::BAND) sendBand(y, min(flow::BAND, y1 - y), 0);
+    _d->endWrite();
+    return;
+  }
   _d->startWrite();
   _d->pushImage(dx, 0, L::W, L::STATUS_H, (lgfx::swap565_t*)_canvas.getBuffer());   // the bar stays plain
   for (int y = L::STATUS_H; y < L::H; y += flow::BAND) sendBand(y, min(flow::BAND, L::H - y), dx);
@@ -770,6 +778,9 @@ void Nav::draw() {
   fx::draw(_canvas);
   const int sx = fx::shakeX();                        // a failed send shakes the screen
   if (sx) _d->fillRect(sx > 0 ? 0 : L::W + sx, 0, abs(sx), L::H, _t->bg);
+  static bool laid = false;                          // a toast or banner that has just gone leaves its rows to clear
+  _whole = _statusDirty || laid;
+  laid = overlayActive() || sx;
   sendCanvas(sx);
   v->dirty = false;
   _statusDirty = false;

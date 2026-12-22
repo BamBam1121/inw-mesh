@@ -52,6 +52,7 @@ public:
         _dirty = true;
     }
 
+    void rows(int& y0, int& y1) const { y0 = BAND_TOP; y1 = BAND_TOP + BAND_H; }   // where the cards are
     bool animating() const { return fabsf(_offset) >= 0.01f; }
     bool dirty() const { return _dirty; }
     // A full repaint is only needed when arriving from another view. During a

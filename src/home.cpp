@@ -1,3 +1,4 @@
+#include "flow.h"
 #include "app.h"
 #include "carousel.h"
 #include "mascot.h"
@@ -75,7 +76,15 @@ public:
   }
   bool isHome() override { return true; }
   // Straight to the panel for smooth sliding, unless an overlay needs compositing.
-  bool customRender() override { return !nav.overlayActive(); }
+  // (Over the flowing colours it is a picture like any other.)
+  bool customRender() override { return !nav.overlayActive() && !flow::wanted(); }
+  bool flows() override { return true; }
+  // Sliding, only the cards move: only they are sent, which keeps up with the panel.
+  bool movingRows(int& y0, int& y1) override {
+    if (!s_carousel.animating()) return false;
+    s_carousel.rows(y0, y1);
+    return true;
+  }
   void render(bool full) override {
     if (_wasOverlay) s_carousel.invalidate();     // overlay left debris: full repaint once
     else if (full) s_carousel.refresh();
