@@ -740,6 +740,9 @@ static void displayMenu() {
     flow::setEnabled(!flow::enabled());
     app::applyTheme();                              // grey text is a little lighter over it
   });
+  static const char* const FLOW_SPEED[flow::SPEEDS] = {"calm", "normal", "fast", "wild"};
+  m->adjust("background speed", []() -> String { return FLOW_SPEED[flow::speed()]; },
+            [](int d) { flow::setSpeed(constrain((int)flow::speed() + d, 0, flow::SPEEDS - 1)); });
   // Signal bars: how well the last packet was heard (dim when nothing was heard lately).
   static const char* const SIG_SIZE[] = {"off", "small", "large"};
   m->adjust("signal bars", []() -> String { return SIG_SIZE[app::signalSize()]; },

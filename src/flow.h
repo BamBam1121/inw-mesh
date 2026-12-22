@@ -21,6 +21,9 @@ constexpr uint32_t REACT_MS = 1600;        // how long a ripple lives
 void theme(const Theme& t, uint8_t id);    // the palette: a built-in theme's own, or made from its colours
 bool enabled();                            // the switch in Settings > Display
 void setEnabled(bool on);
+constexpr uint8_t SPEEDS = 4;              // calm, normal, fast, wild
+uint8_t speed();
+void setSpeed(uint8_t v);
 bool wanted();                             // the switch, battery saver, a theme it suits, the screen on
 bool suits();                              // dark enough a theme for it
 uint16_t readableDim(const Theme& t);      // the grey text, lifted to stay readable on the brightest patch

@@ -12,7 +12,10 @@ namespace {
 constexpr int CELL = 16;                    // worked out every 8 pixels, blended between
 constexpr int MAX_COLS = 480 / CELL + 3;
 constexpr int BLOBS = 4, RIPPLES = 4;
-constexpr float LOOP_MS = 11000.0f;        // once round: seen to move at a glance, never a rush
+// Once round, and how often the panel gets it, by the speed picked in Settings > Display.
+const uint16_t LOOP_MS[SPEEDS] = { 16000, 8000, 5000, 3000 };
+const uint8_t SWEEP_MS[SPEEDS] = { 110, 80, 60, 50 };
+int8_t s_speed = -1;                       // -1: not read yet
 
 struct Rgb { float r, g, b; };
 Rgb hex(uint32_t c) { return { (float)(c >> 16 & 255), (float)(c >> 8 & 255), (float)(c & 255) }; }
@@ -75,10 +78,7 @@ void advance() {
   uint32_t dt = now - s_last;
   s_last = now;
   if (dt > 200) dt = 200;                  // back from a dark screen: on from where it was
-  // Left alone for a while it slows down a little, over a few seconds, not at once.
-  const uint32_t idle = now - s_touchedAt;
-  const float pace = idle < 8000 ? 1.0f : idle > 12000 ? 0.7f : 1.0f - 0.3f * (idle - 8000) / 4000.0f;
-  s_phase += dt * pace / LOOP_MS;
+  s_phase += (double)dt / LOOP_MS[speed()];
   if (s_phase >= 1) s_phase -= 1;
   s_tau = (float)(s_phase * 2 * M_PI); s_shown = s_drift; s_frameAt = now;
 }
@@ -111,9 +111,9 @@ void cells(Cell* out, int cols, int y, int w, int h, const Blob* bl, float tau, 
       glow += r.power * left * fall(d * d * (1.0f / (34.0f * 34.0f)));
     }
     if (glow > 0.004f) {
-      const float m = 1 + 0.5f * glow;
-      o = { min(255.0f, o.r * m + glow * 0.30f * s_blob[0].r), min(255.0f, o.g * m + glow * 0.30f * s_blob[0].g),
-            min(255.0f, o.b * m + glow * 0.30f * s_blob[0].b) };
+      const float m = 1 + 0.55f * glow;
+      o = { min(255.0f, o.r * m + glow * 0.45f * s_blob[0].r), min(255.0f, o.g * m + glow * 0.45f * s_blob[0].g),
+            min(255.0f, o.b * m + glow * 0.45f * s_blob[0].b) };
     }
     // Kept a dither step under full, so the pixel loop has nothing to clip.
     out[c] = { (int32_t)min(o.r * 256, TOP), (int32_t)min(o.g * 256, TOP), (int32_t)min(o.b * 256, TOP) };
@@ -155,6 +155,19 @@ void theme(const Theme& t, uint8_t id) {
 bool suits() { return s_ready; }
 uint16_t readableDim(const Theme& t) { return to565(mix(from565(t.dim), from565(t.txt), 0.45f)); }
 
+uint8_t speed() {
+  if (s_speed < 0) {
+    s_speed = 1;
+    Preferences p;
+    if (p.begin("inw-fx", true)) { s_speed = min<int>(p.getUChar("flowspd", 1), SPEEDS - 1); p.end(); }
+  }
+  return s_speed;
+}
+void setSpeed(uint8_t v) {
+  s_speed = min<int>(v, SPEEDS - 1);
+  Preferences p;
+  if (p.begin("inw-fx", false)) { p.putUChar("flowspd", s_speed); p.end(); }
+}
 // Its own NVS key, beside the other late additions to Settings > Display.
 int8_t s_on = -1;                          // -1: not read yet
 bool enabled() {
@@ -188,7 +201,7 @@ bool lively() {
   return false;
 }
 void frame() { advance(); }
-uint32_t sweepMs() { return lively() ? 50 : millis() - s_touchedAt < 8000 ? 90 : 160; }
+uint32_t sweepMs() { return lively() ? 50 : SWEEP_MS[speed()]; }
 
 void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out) {
   const float tau = s_tau;
