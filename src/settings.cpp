@@ -120,6 +120,16 @@ void UiSettings::saveMirror() {
   f.close();
 }
 
+// The copy on flash against what is set now, from the background (dataio.cpp, keepTask). It
+// used to be written at every start without looking: 3 to 11 s, with the start held up behind it.
+bool UiSettings::mirrorSame() {
+  uint8_t buf[sizeof(UiSettings) + 1];
+  File f = SPIFFS.open(MIRROR, FILE_READ);
+  const bool ok = f && f.size() == sizeof(buf) && f.read(buf, sizeof(buf)) == (int)sizeof(buf);
+  if (f) f.close();
+  return ok && buf[0] == VERSION && !memcmp(buf + 1, this, sizeof(UiSettings));
+}
+
 bool UiSettings::cameFromNvs() { return s_fromNvs; }
 
 // Called once storage is up (load() runs before SPIFFS is mounted, because the

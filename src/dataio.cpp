@@ -1,3 +1,5 @@
+#include <dirent.h>
+#include <sys/stat.h>
 #include "dataio.h"
 #include <SD.h>
 #include <sd_diskio.h>
@@ -719,9 +721,16 @@ static void retryFailedSaves() {
 
 static volatile bool s_keepDue = false;
 static volatile bool s_keepRunning = false;
+static volatile uint8_t s_mirrorCheck = 0;   // /ui.bin: 1 to be looked at, 2 to be written
 static void keepTask(void*) {
   const uint32_t t0 = millis();
   keepEssentials();
+  static bool told = false;               // here, not at start-up: counting takes 0.8 s
+  if (!told) {
+    told = true;
+    logs.add(LOG_INFO, "flash store %u/%u kB", (unsigned)(SPIFFS.usedBytes() / 1024), (unsigned)(SPIFFS.totalBytes() / 1024));
+  }
+  if (s_mirrorCheck == 1) s_mirrorCheck = ui_settings.mirrorSame() ? 0 : 2;
   if (millis() - t0 > 1000) Serial.printf("[keep] safety copy took %lums (background)\n", (unsigned long)(millis() - t0));
   s_keepRunning = false;
   vTaskDelete(nullptr);
@@ -729,6 +738,7 @@ static void keepTask(void*) {
 void keepEssentialsSoon() { s_keepDue = true; }
 void keepEssentialsIfDue() {
   retryFailedSaves();
+  if (s_mirrorCheck == 2) { s_mirrorCheck = 0; ui_settings.saveMirror(); }
   // In a task: opening three files waits for whatever the background writer is doing, and
   // from the loop that stood the whole device still (17 s, measured on a T-Deck with a
   // full store). Not in the first half minute, when the first screens are being drawn.
@@ -798,10 +808,20 @@ static uint8_t dedupeChannels() {
   return ok ? dropped : 0;
 }
 
+// The names importBeforeNode()'s one listing saw, for the rest of the start: asking for a
+// file by name is a scan of the whole store, a third of a second for each that isn't there.
+static std::vector<String> s_listed;
+static bool s_listedOk = false;
+bool storeMayHave(const char* path) {
+  if (!s_listedOk) return SPIFFS.exists(path);
+  for (const auto& n : s_listed) if (n == path) return true;
+  return false;
+}
+void storeListingOver() { s_listedOk = false; s_listed.clear(); }
+
 void importBeforeNode(char* report, size_t cap) {
   report[0] = 0;
   size_t w = 0;
-  logs.add(LOG_INFO, "flash store %u/%u kB", (unsigned)(SPIFFS.usedBytes() / 1024), (unsigned)(SPIFFS.totalBytes() / 1024));
   // One pass over the store. On this 8 MB SPIFFS every exists()/open() by name
   // scans the whole partition, and a normal boot used to ask a dozen of them
   // (~2.6 s) only to find everything already in place. If this listing shows
@@ -811,10 +831,25 @@ void importBeforeNode(char* report, size_t cap) {
   bool leftovers = false, uiWins = false;
   const uint32_t t0 = millis();
   {
+#if ARDUINO_ARCH_ESP32 && !defined(INW_SIM)
+    // The names alone, and a look only at ours: openNextFile() opens every file it lists,
+    // and with a file per contact (/bl) that was 1300 opens, 3 s of every start.
+    DIR* dir = opendir("/spiffs");
+    char p[48], full[64];
+    for (struct dirent* e = dir ? readdir(dir) : nullptr; e; e = readdir(dir)) {
+      snprintf(p, sizeof(p), "%s%s", e->d_name[0] == '/' ? "" : "/", e->d_name);
+      if (!strncmp(p, "/bl", 3) && (!p[3] || p[3] == '/')) continue;
+      struct stat st;
+      snprintf(full, sizeof(full), "/spiffs%s", p);
+      const long sz = stat(full, &st) == 0 ? (long)st.st_size : 0;
+      s_listed.push_back(p);
+#else
     File root = SPIFFS.open("/");
     for (File f = root.openNextFile(); f; f = root.openNextFile()) {
       const char* p = f.path();
       const long sz = (long)f.size();
+      if (strncmp(p, "/bl/", 4)) s_listed.push_back(p);
+#endif
       if (sz > 16384) Serial.printf("[store] %s %u kB\n", p, (unsigned)(sz / 1024));
       if (!strcmp(p, "/contacts3")) szContacts = sz;
       else if (!strcmp(p, "/channels2")) szChannels = sz;
@@ -824,11 +859,14 @@ void importBeforeNode(char* report, size_t cap) {
       else if (!strcmp(p, "/ui.win")) uiWins = true;
       else if (strstr(p, ".tmp")) leftovers = true;
     }
+#if ARDUINO_ARCH_ESP32 && !defined(INW_SIM)
+    if (dir) closedir(dir);
+#endif
   }
   // Only now, not right after load(): with NVS stuck on older settings (/ui.win) the copy
   // on flash is the good one, and writing NVS's over it lost the change (GitHub #17).
   if (uiWins && ui_settings.adoptMirror()) logs.add(LOG_WARN, "settings: nvs is stuck, flash copy used");
-  else if (ui_settings.cameFromNvs()) ui_settings.saveMirror();
+  else if (ui_settings.cameFromNvs()) s_mirrorCheck = 1;   // later, in the background (keepTask)
   // The key sits in /identity/; if the listing shows that as a folder rather
   // than the file, ask for the one file by name.
   if (szId < 0) szId = (long)fileSize(SPIFFS, "/identity/_main.id");
@@ -856,6 +894,7 @@ void importBeforeNode(char* report, size_t cap) {
     if (got) logs.add(LOG_WARN, "identity restored from the sd card");
     if (got) setFreshMark("key", 0);
   }
+  s_listedOk = whole;
   if (whole) {
     uint8_t d = dedupeChannels();
     Serial.printf("[store] all present, restore skipped (%lums)\n", (unsigned long)(millis() - t0));

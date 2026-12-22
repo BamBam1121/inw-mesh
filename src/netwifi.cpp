@@ -1,3 +1,4 @@
+#include <mbedtls/platform.h>
 #include "netwifi.h"
 #include "power.h"
 #include <WiFi.h>
@@ -156,7 +157,19 @@ static void connectNext() {
   join(best >= 0 ? best : (s_try++ % s_count));
 }
 
+// A secure connection wants two blocks of 17 kB. From internal memory, where that much in one
+// piece is rarely left with Bluetooth on, it failed ("Memory allocation failed": no map tiles,
+// no update check). Big blocks from the 8 MB instead; small ones stay where they are quick.
+static void* tlsCalloc(size_t n, size_t size) {
+  const uint32_t in = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, out = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+  const bool big = n * size >= 2048;
+  void* p = heap_caps_calloc(n, size, big ? out : in);
+  return p ? p : heap_caps_calloc(n, size, big ? in : out);
+}
+static void tlsFree(void* p) { heap_caps_free(p); }
+
 void begin() {
+  mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);
   load();
   WiFi.onEvent(onEvent);
   if (ui_settings.wifiOn && !power::saver()) setEnabled(true);
@@ -380,8 +393,8 @@ static void fetchTask(void*) {
     bool jpg;
     buildUrl(r, url, sizeof(url), jpg);
     const bool https = !strncmp(url, "https", 5);
-    // TLS needs ~40 KB of internal RAM; don't try if it isn't there.
-    if (https && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 48 * 1024) {
+    // TLS still needs some internal RAM; don't try if it isn't there.
+    if (https && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 24 * 1024) {
       s_lastCode = -99; s_fail++; vTaskDelay(pdMS_TO_TICKS(2000)); continue;
     }
     WiFiClient plain;

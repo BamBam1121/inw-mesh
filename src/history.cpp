@@ -16,20 +16,28 @@ static const char* REGION_PATH = "/hist_region.bin";   // History::region(), Git
 
 struct StatusRec { uint32_t id; uint8_t status, attempts, repeats; uint16_t rtt10; } __attribute__((packed));
 
+bool storeMayHave(const char* path);     // dataio.cpp
+void storeListingOver();
 bool History::begin() {
   // A tidy-up (compact) cut off between removing the old log and renaming the new one
   // into its place: the new one is whole (it was checked before the old one went).
-  if (!SPIFFS.exists(LOG_PATH) && SPIFFS.exists("/hist.tmp")) SPIFFS.rename("/hist.tmp", LOG_PATH);
+  if (!storeMayHave(LOG_PATH) && storeMayHave("/hist.tmp")) SPIFFS.rename("/hist.tmp", LOG_PATH);
   _ring = (HistMsg*)heap_caps_calloc(CAP, sizeof(HistMsg), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!_ring) _ring = (HistMsg*)calloc(CAP, sizeof(HistMsg));
   if (!_ring) return false;
   _routes = (Route*)heap_caps_calloc(CAP, sizeof(Route), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  uint32_t t[5] = {millis()};
   loadLog();
+  t[1] = millis();
   loadReads();
   loadRoutes();
   _rgn = (char*)heap_caps_calloc(CAP, REGION_LEN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   loadRegions();
+  t[2] = millis();
   _rescued = rescue(false);       // lost messages back from any copy there is (history_rescue.cpp)
+  storeListingOver();
+  Serial.printf("[history] log %lums, marks and routes %lums, copies %lums\n", (unsigned long)(t[1] - t[0]),
+                (unsigned long)(t[2] - t[1]), (unsigned long)(millis() - t[2]));
   return true;
 }
 

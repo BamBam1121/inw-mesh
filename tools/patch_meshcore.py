@@ -139,8 +139,11 @@ static void inwWriteJob(InwJob& j) {
   free(j.buf);
 }
 
+extern "C" int inwTidyBlock(void);      // src/store_tidy.c
 static void inwStoreTask(void*) {
   static InwBlob blob;                  // one being written, copied out of the queue
+  bool tidy = true;                     // something was written since the store was last clean
+  uint32_t tidied = 0, tidyMs = 0;
   for (;;) {
     InwJob job = {};
     bool haveBlob = false;
@@ -151,7 +154,7 @@ static void inwStoreTask(void*) {
       for (int i = 0; i < INW_BLOBS; i++) if (inw_blobs[i].used) { blob = inw_blobs[i]; haveBlob = true; break; }
     inw_busy = job.buf != nullptr || haveBlob;
     xSemaphoreGive(inw_mx);
-    if (job.buf) { inwWriteJob(job); inw_busy = false; continue; }
+    if (job.buf) { inwWriteJob(job); inw_busy = false; tidy = true; continue; }
     // Pending history records: take them all and append in one open.
     uint8_t* app = nullptr; size_t appLen = 0; char appPath[24] = "";
     if (!haveBlob) {
@@ -163,6 +166,7 @@ static void inwStoreTask(void*) {
       }
       xSemaphoreGive(inw_mx);
     }
+    if (app || haveBlob) tidy = true;
     if (app) {
       inwWaitForLull(millis() + 60000);   // messages matter: at most a minute's wait
       File f = SPIFFS.open(appPath, FILE_APPEND);
@@ -179,10 +183,12 @@ static void inwStoreTask(void*) {
       continue;
     }
     if (haveBlob) {                       // picked up only with the screen off
-      File f = inw_blob_fs->open(blob.path, "w", true);
-      const bool ok = f && f.write(blob.data, blob.len) == blob.len;
-      if (f) f.close();
-      if (!ok) inw_blob_fs->remove(blob.path);
+      if (blob.len) {
+        File f = inw_blob_fs->open(blob.path, "w", true);
+        const bool ok = f && f.write(blob.data, blob.len) == blob.len;
+        if (f) f.close();
+        if (!ok) inw_blob_fs->remove(blob.path);
+      } else inw_blob_fs->remove(blob.path);      // empty: to be deleted
       // Clear the slot only if nothing newer replaced it while we wrote.
       xSemaphoreTake(inw_mx, portMAX_DELAY);
       for (int i = 0; i < INW_BLOBS; i++)
@@ -191,6 +197,22 @@ static void inwStoreTask(void*) {
       inw_busy = false;
       xSemaphoreGive(inw_mx);
       continue;
+    }
+    // Nothing to write and nobody looking: clear one block of deleted pages, so the next
+    // save finds blank ones instead of making room as it goes (src/store_tidy.c).
+    if (tidy && !inw_user_busy && millis() > 40000) {
+      const uint32_t t0 = millis();
+      if (inwTidyBlock()) {
+        tidied++; tidyMs += millis() - t0;
+#if INW_DEV
+        if (tidied % 50 == 0) Serial.printf("[store] tidying: %lu blocks, %lums each\n", (unsigned long)tidied, (unsigned long)(tidyMs / tidied));
+#endif
+        vTaskDelay(pdMS_TO_TICKS(30));
+        continue;
+      }
+      tidy = false;
+      if (tidied > 20) Serial.printf("[store] tidied %lu blocks in %lums (background)\n", (unsigned long)tidied, (unsigned long)tidyMs);
+      tidied = tidyMs = 0;
     }
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
   }
@@ -212,14 +234,15 @@ static bool inwQueueBlob(FILESYSTEM* fs, const char* path, const uint8_t* src, u
     if (slot) {
       inw_blob_fs = fs;
       strlcpy(slot->path, path, sizeof(slot->path));
-      memcpy(slot->data, src, len); slot->len = len; slot->used = true;
+      if (len) memcpy(slot->data, src, len);
+      slot->len = len; slot->used = true;
     }
   }
   xSemaphoreGive(inw_mx);
   // Queue full: drop this one rather than write it on the loop (that stalled the
   // screen). A blob is only the contact's last raw advert, kept for sharing it;
   // the copy already on flash, a little older, does that job just as well.
-  if (!slot) return inw_blobs != nullptr;
+  if (!slot) return len && inw_blobs != nullptr;    // (a delete isn't dropped: the caller does it)
   xTaskNotifyGive(inw_task);
   return true;
 }
@@ -508,7 +531,10 @@ def patch_datastore(src):
     d = src.index("bool DataStore::deleteBlobByKey(", src.index(old_put))
     old_del = "  _fs->remove(path);"
     e = src.index(old_del, d)
-    src = src[:e] + "  inwDropBlob(path);   // INW: a queued write would recreate it\n" + src[e:]
+    # With the contact list full every new node pushes out the oldest, and deleting its
+    # file here, on the loop, was a stall of a second each time (T-Deck, 2026-12-21).
+    src = src[:e] + ("  if (inwQueueBlob(_fs, path, nullptr, 0)) return true;   // INW: deleted in the background\n"
+                     "  inwDropBlob(path);   // INW: a queued write would recreate it\n") + src[e:]
     if src.count("file.submit(") != 2 or src.count("InwBufFile file(") != 2 or src.count("inw_ok = false; break;") != 2:
         raise SystemExit("patch_meshcore.py: DataStore.cpp changed upstream, patch did not apply")
     return src

@@ -195,12 +195,13 @@ void History::noteCleared(const ConvKey* k, uint32_t ts) {
   p.end();
 }
 
+bool storeMayHave(const char* path);     // dataio.cpp
 uint16_t History::rescue(bool force) {
   const uint32_t t0 = millis();
   // Where copies can be.
   std::vector<String> flashSrc, cardSrc;
   for (const char* f : {"/hist.tmp", "/hist.log.new", "/hist.tmp.new"})
-    if (SPIFFS.exists(f)) flashSrc.push_back(f);
+    if (storeMayHave(f)) flashSrc.push_back(f);
   if (sdMount()) {
     if (SD.exists("/hist.log")) cardSrc.push_back("/hist.log");
     findOnCard("/inw", 2, cardSrc);

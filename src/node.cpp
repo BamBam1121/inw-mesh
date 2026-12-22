@@ -965,13 +965,16 @@ bool nodeBegin() {
   if (!mem) return false;
   g_node = new (mem) InwNode(radio_driver, g_rng, rtc_clock, g_tables, g_store);
 
+  const uint32_t t0 = millis();
   g_store.begin();
   g_node->begin(false);
+  const uint32_t t1 = millis();
 
   g_ble.begin(BLE_NAME_PREFIX, g_node->getNodePrefs()->node_name, g_node->getBLEPin());
   g_ifaces.addInterface(InterfaceType::Bluetooth, &g_ble);
   g_node->startInterface(g_ifaces);
   if (!inwBleWanted()) g_ifaces.disableBluetooth();
+  Serial.printf("[node] contacts and settings %lums, bluetooth %lums\n", (unsigned long)(t1 - t0), (unsigned long)(millis() - t1));
   sensors.begin();
   return true;
 }
