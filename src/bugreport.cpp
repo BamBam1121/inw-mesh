@@ -11,6 +11,7 @@
 #include "logstore.h"
 #include "app.h"
 #include "netwifi.h"
+#include "ota.h"           // ota::checking()
 #include "backlight.h"     // dimmer.idleFor(): send in a gap, not mid-scroll
 #include "node.h"          // bleConnected()
 #include "board_pins.h"    // REPORT_BOARD
@@ -352,6 +353,7 @@ void tick() {
   if (!connectedAt) { connectedAt = millis(); return; }
   if (millis() - connectedAt < 30000) return;           // after the update check has had its go
   if (lastTry && millis() - lastTry < 60000) return;
+  if (ota::checking()) return;                          // one TLS connection at a time: internal RAM
   if (dimmer.idleFor() < 4000 || bleConnected()) return;    // a blocking second: not mid-scroll
   if (!lastLook || millis() - lastLook > 3600000UL) {   // looked at hourly, sent daily
     lastLook = millis();

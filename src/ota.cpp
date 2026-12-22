@@ -37,10 +37,6 @@ static const uint8_t RELEASE_KEY[32] = {
   0x47, 0xb2, 0xec, 0xe6, 0xa6, 0x00, 0x56, 0xa2, 0xb7, 0x8f, 0x97, 0x29, 0xef, 0xb4, 0x9b, 0x12,
 };
 
-#ifndef OTA_BOARD
-static uint8_t s_sig[64];
-#endif
-
 bool supported() {
   const esp_partition_t* next = esp_ota_get_next_update_partition(nullptr);
   return next && next != esp_ota_get_running_partition();
@@ -176,7 +172,8 @@ Info check(bool beta) {
     return info;
   }
 #else
-  if (!info.version[0] || !info.size || !fromHex(doc["sha256"] | "", info.sha, 32) || !fromHex(doc["sig"] | "", s_sig, 64)) {
+  uint8_t sig[64];                       // not shared: the automatic check runs in a task
+  if (!info.version[0] || !info.size || !fromHex(doc["sha256"] | "", info.sha, 32) || !fromHex(doc["sig"] | "", sig, 64)) {
     strlcpy(info.error, "update info incomplete", sizeof(info.error));
     return info;
   }
@@ -195,7 +192,7 @@ Info check(bool beta) {
   memcpy(msg, PREFIX, sizeof(PREFIX) - 1); ml += sizeof(PREFIX) - 1;
   memcpy(msg + ml, info.sha, 32); ml += 32;
   memcpy(msg + ml, tail, tl); ml += tl;
-  if (tl <= 0 || tl >= (int)sizeof(tail) || !ed25519_verify(s_sig, info.sha, 32, RELEASE_KEY) ||
+  if (tl <= 0 || tl >= (int)sizeof(tail) || !ed25519_verify(sig, info.sha, 32, RELEASE_KEY) ||
       !ed25519_verify(sig2, msg, ml, RELEASE_KEY)) {
     strlcpy(info.error, "update signature is not valid", sizeof(info.error));
     logs.add(LOG_WARN, "ota: bad signature on %s, ignored", info.version);
@@ -329,6 +326,33 @@ static bool canAsk() {
   return !dimmer.asleep() && nav.top() && nav.top()->isHome() && !nav.overlayActive();
 }
 
+// The automatic check. It is a second of TLS at best and some 16 s on a bad connection, and
+// the screen, keys and mesh stood still for it. In a task of its own while there is memory
+// for one; tick() takes the answer up.
+static volatile uint8_t s_chk = 0;           // 0 none, 1 being asked, 2 answered
+static Info s_answer;
+static bool s_askAuto = false;               // official releases install by themselves
+bool checking() { return s_chk == 1; }
+
+static void askSite() {
+  Info info = check();
+#ifndef OTA_BOARD
+  // The pager puts in only official releases by itself. On beta updates it looks
+  // at the release feed too: a newer release installs itself, a beta still asks.
+  if (s_askAuto && info.beta) {
+    const Info rel = check(false);
+    if (rel.ok && rel.newer) info = rel;
+  }
+#endif
+  s_answer = info;
+}
+static void askTask(void*) {
+  askSite();                                 // everything it holds is let go in here: a deleted task runs no destructors
+  __sync_synchronize();
+  s_chk = 2;
+  vTaskDelete(nullptr);
+}
+
 // A while after Wi-Fi comes up, so it doesn't compete with startup; once per boot, or
 // every 6 hours where updates install by themselves.
 void tick() {
@@ -370,23 +394,25 @@ void tick() {
     return;
   }
 
-  if (checked && !(autoOn && millis() - lastCheck > 6UL * 3600UL * 1000UL)) return;
-  // check() blocks for the best part of a second (TLS handshake, then the
-  // fetch). Doing that mid-scroll is felt as a stutter, so wait for a gap in
-  // what the person is doing - it can wait.
-  if (dimmer.idleFor() < 3000) return;
-  checked = true;
-  lastCheck = millis();
-  Info info = check();
+  if (s_chk == 1) return;
+  if (!s_chk) {
+    if (checked && !(autoOn && millis() - lastCheck > 6UL * 3600UL * 1000UL)) return;
+    // Short of memory the check runs here and blocks. Mid-scroll that is felt as a stutter,
+    // so wait for a gap in what the person is doing - it can wait.
+    if (dimmer.idleFor() < 3000) return;
+    checked = true;
+    lastCheck = millis();
+    s_askAuto = autoOn;
+    s_chk = 1;
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > 60 * 1024 && heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) > 20 * 1024 &&
+        xTaskCreatePinnedToCore(askTask, "ota", 10240, nullptr, 1, nullptr, 0) == pdPASS) return;
+    askSite();
+  }
+  s_chk = 0;
+  const Info info = s_answer;
 #ifdef OTA_BOARD
   const bool autoThis = autoOn;                // every build of this board is a beta for now
 #else
-  // The pager puts in only official releases by itself. On beta updates it looks
-  // at the release feed too: a newer release installs itself, a beta still asks.
-  if (autoOn && info.beta) {
-    const Info rel = check(false);
-    if (rel.ok && rel.newer) info = rel;
-  }
   const bool autoThis = autoOn && !info.beta;
 #endif
   if (!info.ok) { logs.add(LOG_INFO, "update check: %s", info.error); return; }

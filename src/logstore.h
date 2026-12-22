@@ -12,7 +12,13 @@ public:
     static constexpr uint8_t  CAP  = 48;
     static constexpr uint8_t  TEXT = 44;
 
+    // From any task: the store's background tasks log too, and two lines at once landed
+    // in the same slot (and in the reports' copy, half of each).
     void add(LogLevel level, const char* fmt, ...) {
+#if defined(ARDUINO_ARCH_ESP32) && !defined(INW_SIM)
+        struct Lock { SemaphoreHandle_t m; explicit Lock(SemaphoreHandle_t x) : m(x) { xSemaphoreTake(m, portMAX_DELAY); }
+                      ~Lock() { xSemaphoreGive(m); } } lock(_mx);
+#endif
         Entry& e = _e[_head];
         e.level = level;
         e.ms    = millis();
@@ -45,6 +51,10 @@ public:
     void clear() { _count = 0; _head = 0; }
 
 private:
+#if defined(ARDUINO_ARCH_ESP32) && !defined(INW_SIM)
+    StaticSemaphore_t _mxBuf;
+    SemaphoreHandle_t _mx = xSemaphoreCreateMutexStatic(&_mxBuf);
+#endif
     struct Entry {
         char     text[TEXT] = {0};
         uint32_t ms = 0;

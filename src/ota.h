@@ -31,6 +31,7 @@ namespace ota {
   Info check();                // blocking, a second or two; needs Wi-Fi (the channel Settings picks)
   Info check(bool beta);       // one channel: beta or official releases
   const char* install(const Info& info);   // blocking with a progress screen; reboots on success
+  bool checking();             // the automatic check is talking to the site (from its task)
   void tick();                 // from loop: the automatic check (and install, below)
 
   // Updates install by themselves: checked on Wi-Fi when it connects and every 6
