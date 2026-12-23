@@ -33,6 +33,7 @@
 #include <time.h>
 #include "board_pins.h"
 #include "crashnote.h"
+#include "quietspell.h"
 #include "display_config.h"
 #include "io_expander.h"
 #if INW_DEV
@@ -140,6 +141,7 @@ static uint16_t s_radioSetups = 0;  // radioDeafWatch(): radio set up again from
 static char s_radioSetupWhy[48] = "";   // ... and why, the last time
 bool inwRadioFlagPending();         // MeshCore RadioLibWrappers.cpp (tools/patch_meshcore.py)
 static void radioChipState(char* out, size_t n);   // below: what the radio chip says it is doing
+static void radioChipShort(char* out, size_t n);
 void inwRadioSetIdle();             // MeshCore RadioLibWrappers.cpp (tools/patch_meshcore.py)
 unsigned char inwRadioState();      // MeshCore RadioLibWrappers.cpp (tools/patch_meshcore.py)
 extern RADIO_CLASS radio;           // variants/inw_pager/target.cpp
@@ -173,7 +175,12 @@ static void writeHardwareRtc(uint32_t epoch) {
 
 uint32_t app::now() { return rtc_clock.getCurrentTime(); }
 bool app::timeValid() { return app::now() > 1735689600UL; }     // after 2025-01-01
-void app::setTime(uint32_t epoch) { rtc_clock.setCurrentTime(epoch); nav.statusChanged(); }
+void app::setTime(uint32_t epoch) {
+  const uint32_t was = now();
+  rtc_clock.setCurrentTime(epoch);
+  if (g_node && was > epoch + 60) g_node->clockWentBack(was, epoch);
+  nav.statusChanged();
+}
 
 // ---- app helpers ----------------------------------------------------------------------------
 const char* app::batteryText() {
@@ -722,8 +729,11 @@ bool inwCanSaveNow() {
 }
 
 static bool s_gpsRail = true;   // bringup powers every rail
+static uint32_t s_gpsCutAt = 0; // switched off for a second, to start it over
 void gpsPower(bool on) {
   if (on == s_gpsRail) return;
+  if (on && s_gpsCutAt && millis() - s_gpsCutAt < 1000) return;      // asked again on the next pass
+  s_gpsCutAt = 0;
   s_gpsRail = on;
   if (on) { expander.enableRail(EXP_GPS_EN, 20); gps.begin(); }
   else expander.digitalWrite(EXP_GPS_EN, LOW);
@@ -2339,6 +2349,12 @@ static void gpsTick() {
   if ((!ui_settings.gpsOn || power::saver()) && !field::wantsGps()) return;
   const uint32_t t0 = millis(), b0 = gps.bytesRead;
   const bool parsed = gps.update();
+  if (gps.stuck(s_gpsRail)) {
+    logs.add(LOG_WARN, "gps silent, started over");
+    gps.again();
+    gpsPower(false);                   // gpsSchedule() puts it back on after a second
+    s_gpsCutAt = millis() | 1;
+  }
   if (millis() - t0 > 100)
     logs.add(LOG_WARN, "gps read %lums, %lu bytes", (unsigned long)(millis() - t0), (unsigned long)(gps.bytesRead - b0));
   if (!parsed) return;
@@ -2388,6 +2404,71 @@ static void radioIrqWatch() {
   inwRadioKick();
   s_radioKicks++;
   logs.add(LOG_WARN, "radio: missed irq picked up #%u", s_radioKicks);   // log lines hold 44 characters
+}
+
+// Nothing heard for hours (quietspell.h): a line for the log, nothing else.
+static void radioQuiet() {
+  static QuietSpell spell;
+  static uint32_t at = 0;
+  if (!s_radioOk || millis() - at < 10000) return;
+  at = millis();
+  const QuietSpell::What w = spell.step(at, radio_driver.getPacketsRecv() + radio_driver.getPacketsRecvErrors());
+  if (w == QuietSpell::HEARD) logs.add(LOG_INFO, "radio: heard again after %lu h", (unsigned long)spell.hours());
+  if (w != QuietSpell::QUIET) return;
+  char s[32];
+  radioChipShort(s, sizeof(s));
+  logs.add(LOG_INFO, "3 h quiet nf%d %s", radio_driver.getNoiseFloor(), s);      // log lines hold 44 characters
+}
+
+// The chips on the I2C bus that went silent or have started over. Each looks for itself where
+// it is used (keyboard.h, battery.h, rtc.h, es8311_codec.h, motion.cpp); here is what one of them
+// can't do alone: the keyboard's reset line, and the expander, which has every rail behind it.
+static void chipWatch() {
+  static bool kb = true, kbReset = false, silent = false;
+  static uint32_t at = 0, slowAt = 0, kbAt = 0, backAt = 0;
+  static uint8_t kbTries = 0;
+  const uint32_t now = millis();
+  if (keyboard.ok() != kb) {
+    kb = keyboard.ok(); kbAt = now; kbTries = 0;
+    logs.add(LOG_WARN, kb ? "keyboard answers again" : "keyboard doesn't answer");
+  }
+  if (kbReset) {
+    if (now - kbAt >= 5) { expander.digitalWrite(EXP_KB_RST, HIGH); kbReset = false; }
+  } else if (!kb && now - kbAt >= (kbTries ? 60000UL : 3000UL)) {
+    expander.digitalWrite(EXP_KB_RST, LOW);
+    kbReset = true; kbAt = now; kbTries = 1;
+  }
+  // The rails are back since a moment: what hung on them starts from the beginning.
+  if (backAt && now - backAt >= 100) {
+    backAt = 0;
+    haptic.begin(Wire);
+    if (s_gpsRail) gps.begin();
+    if (s_radioOk) radioSetupAgain("its power was gone");
+  }
+  if (now - at < 5000) return;
+  at = now;
+  if (!expander.ok()) {
+    if (expander.begin(Wire)) {            // not there at the start: the rails, as setup() does it
+      logs.add(LOG_WARN, "power chip answers again");
+      bringup::powerAllRails(expander);
+      nfcPower(true);
+      expander.enableRail(EXP_LORA_EN, 0);
+      expander.digitalWrite(EXP_AMP_EN, jingle.playing() ? HIGH : LOW);
+      if (!s_gpsRail) expander.digitalWrite(EXP_GPS_EN, LOW);
+      backAt = now | 1;
+    }
+  } else {
+    const IoExpander::Check c = expander.check();
+    if (c == IoExpander::STARTED_OVER) { logs.add(LOG_WARN, "power chip had started over, set again"); backAt = now | 1; }
+    if ((c == IoExpander::SILENT) != silent) {
+      silent = !silent;
+      logs.add(LOG_WARN, silent ? "power chip doesn't answer" : "power chip answers again");
+    }
+  }
+  if (now - slowAt < 30000) return;
+  slowAt = now;
+  haptic.look();
+  if (!codec.ok() && !jingle.playing()) codec.begin(Wire);
 }
 
 // ---- radio: the chip in standby while MeshCore thinks it is listening ----------------------
@@ -2683,6 +2764,7 @@ void loop() {
 
   lap(0);
   gpsTick();
+  chipWatch();
   lap(1);
   wifi::tick();
   crashnote::watch();
@@ -2725,6 +2807,7 @@ void loop() {
   motion::tick(dimmer.asleep());
   radioIrqWatch();
   radioDeafWatch();
+  radioQuiet();
   nodeLoop();
   lap(3);
   nav.tick();

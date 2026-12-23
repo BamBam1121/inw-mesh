@@ -24,7 +24,7 @@ static bool s_saver = false, s_dismissed = false, s_wifiWas = false, s_bleWas = 
 static bool s_plugged = false;
 static uint32_t s_plugAt = 0;          // millis
 static bool s_planned = false;         // this charge is long enough to hold
-static uint32_t s_releaseAt = 0;       // epoch: stop holding and finish to 100%
+static uint32_t s_releaseAt = 0;       // millis(), so that a clock put right doesn't move it: stop holding and finish to 100%
 static bool s_released = false;
 
 static constexpr uint8_t HOLD_PCT = 80, REHOLD_BELOW = 75;
@@ -78,7 +78,7 @@ static void planCharge() {
   // Only a long charge ahead is worth holding: overnight, not a top-up at lunch.
   if (until < 3 * 60 || until > 14 * 60) return;
   s_planned = true;
-  s_releaseAt = app::now() + until * 60UL - FINISH_BEFORE_S;
+  s_releaseAt = millis() + (until * 60UL - FINISH_BEFORE_S) * 1000UL;
   s_released = false;
   logs.add(LOG_INFO, "optimised charging: hold at %u%%, full by %02d:%02d", HOLD_PCT, pred / 60, pred % 60);
 }
@@ -102,7 +102,7 @@ static void chargeTick() {
 
   const bool want = ui_settings.smartCharge && s_planned && !s_released;
   if (!want) { battery.holdCharge(false); return; }
-  if (app::now() >= s_releaseAt) {
+  if ((int32_t)(millis() - s_releaseAt) >= 0) {
     s_released = true;
     battery.holdCharge(false);
     logs.add(LOG_INFO, "optimised charging: finishing to 100%%");

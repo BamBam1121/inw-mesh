@@ -1,4 +1,5 @@
 #include "node.h"
+#include "clockback.h"
 #include "history.h"
 #include "sleep_deadline.h"
 #include <SPIFFS.h>
@@ -785,6 +786,17 @@ void InwNode::toggleFavourite(const uint8_t* pub) {
 
 static bool saveFilter(const ContactInfo& c) { return c.type != ADV_TYPE_NONE; }
 void InwNode::saveContactsNow() { _ds.saveContacts(this, saveFilter); }
+int inwContactsClockBack(uint32_t was, uint32_t now);   // tools/patch_meshcore.py, in BaseChatMesh.cpp
+uint32_t inwClockBack(uint32_t t, uint32_t was, uint32_t now) { return clockBack(t, was, now); }
+void InwNode::clockWentBack(uint32_t was, uint32_t now) {
+  ContactInfo c;
+  ContactsIterator it = startContactsIterator();
+  it.hasNext(this, c);                                  // shows it where the list is
+  const int n = inwContactsClockBack(was, now);
+  if (!n) return;
+  _contactsGen++;
+  saveContactsNow();                                    // put aside here, written by the task
+}
 void InwNode::saveChannelsNow() { _ds.saveChannels(this); }
 
 void InwNode::applyRadio() {

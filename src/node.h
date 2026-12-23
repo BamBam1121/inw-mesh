@@ -116,6 +116,7 @@ public:
 
   // -- persistence ----------------------------------------------------------------
   void saveContactsNow();
+  void clockWentBack(uint32_t was, uint32_t now);   // clockback.h
   void saveChannelsNow();
   void savePrefsNow() { savePrefs(); }
   void applyRadio();            // push prefs radio params to the SX1262 now

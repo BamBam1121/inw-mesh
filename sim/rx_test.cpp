@@ -383,6 +383,24 @@ static void peersRun() {
   heard(dm(last, "not his twin"), 3);
   ok(said(last, "not his twin") && !history.last(ConvKey::contact(twin)), "two keys with the same first five bytes: the right one of the two");
 
+  // The clock was a year ahead and is put right (src/clockback.h).
+  s_part = "clock";
+  nobodyElse();
+  {
+    const uint32_t right = 1766000000, ahead = right + 365 * 86400;
+    uint8_t k[4][32]; const uint32_t at[4] = {right - 5000, ahead - 7200, ahead - 30, ahead + 900000};
+    for (int i = 0; i < 4; i++) { for (uint8_t& b : k[i]) b = (uint8_t)rnd(); char n[16]; snprintf(n, sizeof(n), "clock %d", i); know(k[i], n, at[i]); }
+    g_node->clockWentBack(ahead, right);
+    auto heardAt = [&](int i) { return g_node->contact(k[i])->lastmod; };
+    ok(heardAt(0) == right - 5000, "clock put back a year: one heard before it was wrong stays as it was");
+    ok(heardAt(1) == right - 7200 && heardAt(2) == right - 30, "heard two hours and half a minute ago: still are");
+    ok(heardAt(3) == right, "later than the clock ever was (from another device's list): now");
+    rtc_clock.t = 1715770350; g_node->bootstrapRTCfromContacts();
+    ok(rtc_clock.t <= right + 1, "a start without a clock takes up near the right time, not next year");
+    g_node->clockWentBack(right, right - 100);
+    ok(heardAt(0) == right - 5000, "and a small step leaves the rest alone");
+  }
+
   // The eight slots for strangers have keys of zeroes, and so a secret anyone knows.
   s_part = "zero";
   nobodyElse();

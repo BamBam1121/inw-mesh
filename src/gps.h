@@ -44,7 +44,7 @@ public:
             if (_len == 0) continue;                       // mid-sentence at startup
             if (c == '\r' || c == '\n') {
                 _line[_len] = '\0';
-                if (validChecksum()) parsed |= parse();
+                if (validChecksum()) { goodSentences++; parsed |= parse(); }
                 _len = 0;
                 continue;
             }
@@ -54,10 +54,33 @@ public:
         return parsed;
     }
 
+    // Heard since the start, powered (on), and now not one sentence for a minute: a
+    // working module sends some every second, sky or no sky. True once each time something
+    // should be done about it, the pauses doubling up to an hour: it may have been unplugged.
+    // Asked from every loop pass; time when nobody asked, or it was off, doesn't count.
+    bool stuck(bool on) {
+        const uint32_t now = millis();
+        if (!on || !goodSentences || now - _askedAt > 5000) _stillAt = now;
+        _askedAt = now;
+        if (goodSentences != _stillGood) { _stillGood = goodSentences; _stillAt = now; _helped = 0; }
+        if (now - _stillAt < (60000UL << (_helped < 6 ? _helped : 6))) return false;
+        _stillAt = now;
+        if (_helped < 255) _helped++;
+        return true;
+    }
+    // The serial line from the beginning, before its power is cut for a moment (main.cpp).
+    void again() {
+        if (!_uart) return;
+        _uart->end();
+        begin(*_uart);
+        _len = 0;
+    }
+
     const GpsFix& fix() const { return _fix; }
     bool hasFix() const { return _fix.valid; }
     bool started() const { return _started; }
     uint32_t bytesRead = 0;
+    uint32_t goodSentences = 0;   // with a valid checksum, of any kind
 
     // True once the fix is fresh enough to trust. GPS keeps reporting the last
     // position after the antenna is covered, so age matters more than validity.
@@ -137,6 +160,8 @@ private:
     }
 
     HardwareSerial* _uart = nullptr;
+    uint32_t _stillAt = 0, _stillGood = 0, _askedAt = 0;   // stuck()
+    uint8_t  _helped = 0;
     char     _line[100] = {0};
     uint8_t  _len = 0;
     bool     _started = false;

@@ -361,6 +361,17 @@ static int inwPeerSlot(int idx) {
   return (idx >= 0 && idx < INW_PEER_MATCHES) ? inw_peer_matches[idx] : -1;
 }
 
+// For InwNode::clockWentBack (src/clockback.h): times of ours that are in the future now. How many.
+uint32_t inwClockBack(uint32_t t, uint32_t was, uint32_t now);   // src/node.cpp
+int inwContactsClockBack(uint32_t was, uint32_t now) {
+  int n = 0;
+  for (int i = 0; inw_contacts && i < *inw_contact_count; i++) {
+    ContactInfo& c = inw_contacts[i];
+    if (c.lastmod > now) { c.lastmod = inwClockBack(c.lastmod, was, now); n++; }
+  }
+  return n;
+}
+
 // For Mesh.cpp (patch_mesh_keys): whether the secret shared with a match is known yet, whose
 // key it is, and a secret worked out elsewhere put where it belongs.
 static ContactInfo* inwPeer(int j) {
@@ -410,6 +421,11 @@ def patch_basechatmesh(src):
     if sorted(uses) != ["peer_idx", "sender_idx", "sender_idx"]:
         raise SystemExit("patch_meshcore.py: BaseChatMesh uses of matching_peer_indexes changed upstream (%r), patch did not apply" % uses)
     src = re.sub(r"matching_peer_indexes\[(\w+)\]", r"inwPeerSlot(\1)", src)
+    # Where the list is, for a part of the firmware that goes through it (inwContactsClockBack).
+    old = "  if (next_idx >= mesh->getTotalContactSlots()) return false;\n"
+    if src.count(old) != 1:
+        raise SystemExit("patch_meshcore.py: ContactsIterator changed upstream, patch did not apply")
+    src = src.replace(old, "  inw_contacts = const_cast<ContactInfo*>(mesh->contacts); inw_contact_count = const_cast<int*>(&mesh->num_contacts);\n" + old)
     # A contact being imported: its advert is handled as if just heard and let go in the next
     # line, so its signature is checked right there (patch_mesh).
     old = "    onRecvPacket(_pendingLoopback);  // loop-back, as if received over radio\n"
