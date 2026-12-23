@@ -13,6 +13,7 @@ bool sdMounted();
 bool sdPutIn();                        // the same, but a card put in since is found: cheap with none in
 // A write to the mounted card failed: the card is let go and not tried again for
 // 5 minutes (each failed try costs ~0.3 s on the bus the radio shares). what: for the log.
+bool sdStillIn();                      // asked when something on it couldn't be read: lets go of one taken out
 void sdWriteFailed(const char* what);
 uint64_t sdFreeBytes();
 // No card, a card that answers but has no file system the pager reads (exFAT, a Mac's

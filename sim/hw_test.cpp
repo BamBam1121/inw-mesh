@@ -257,6 +257,37 @@ static std::string putIn() {
   return out;
 }
 
+// A card pulled out while it is in use: with the map open, and put back. "name=number" lines.
+static std::string pulled() {
+  char out[300];
+  nav.begin(&display, &theme);
+  app::applyTheme();
+  nav.push(makeHomeView());
+  auto turn = [&](int ms) { for (int t = 0; t < ms; t += 16) { sim::advance(16); nav.tick(); if (nav.top()->dirty) { nav.compose(); nav.top()->dirty = false; } } };
+  sim::advance(30000);
+  app::openMap(47.6588, -117.4260, nullptr);
+  auto about = [&](int n) { for (int i = 0; i < n; i++) { nav.top()->key("dds"[i % 3]); dimmer.note(); turn(500); } };
+  about(20);
+  const int before = sdMounted();
+  hw::faults.cardOut = true; hw::cardWaits = 0;
+  uint32_t l = hw::cardLooks;
+  about(60);
+  const uint32_t waits = hw::cardWaits, looks = hw::cardLooks - l;
+  const int after = sdMounted();
+  hw::faults.cardOut = false;
+  about(20);
+  const int back = sdMounted();
+  nav.pop(); turn(500);
+  // And with the older messages of a chat being read.
+  std::vector<String> lines;
+  hw::faults.cardOut = true; hw::cardWaits = 0;
+  archive::read(ConvKey::contact(g_node->contacts[0].id.pub_key), lines, 50, 40);
+  const int saidNone = lines.size() == 1 && lines[0] == "#no sd card";
+  for (int i = 0; i < 10; i++) { archive::has(ConvKey::contact(g_node->contacts[0].id.pub_key)); turn(1000); }
+  snprintf(out, sizeof(out), "before=%d waits=%u looks=%u after=%d back=%d saidnone=%d chatwaits=%u", before, (unsigned)waits, (unsigned)looks, after, back, saidNone, (unsigned)hw::cardWaits);
+  return out;
+}
+
 // The background writer with someone at the screen (src/store_writer.h), and what a mesh that
 // is heard all day makes it write. "name=number" lines.
 void inwSetUserBusy(bool), inwSetScreenOn(bool), inwSetMoving(bool), inwRoutineSave(bool);
@@ -438,6 +469,7 @@ static int device(int argc, char** argv) {
     else if (!strcmp(s, "stalls")) { static std::string said; said = stalls(); r = said.c_str(); }
     else if (!strcmp(s, "writer")) { static std::string said; said = writer(); r = said.c_str(); }
     else if (!strcmp(s, "putin")) { static std::string said; said = putIn(); r = said.c_str(); }
+    else if (!strcmp(s, "pulled")) { static std::string said; said = pulled(); r = said.c_str(); }
     else if (!strcmp(s, "bigsave")) { const std::vector<uint8_t> b = bigList(); inwQueueReplace("/contacts3", b.data(), b.size()); }
     else if (hwevents::step(s)) {}
     else { printf("no step %s\n", s); return 2; }
@@ -767,6 +799,7 @@ static void tEvents() {
   check(state().oldMsgs == MESSAGES + 2, "the automatic backup had them: back after the store is lost");
 }
 static int num(const std::string& s, const char* k);
+static void tPulled();
 static void tAlive() {
   printf("the automatic backup with the radio going on\n");
   device("al0", "seeded");
@@ -901,6 +934,36 @@ static void tStalls() {
   check(num(s, "tilepasses") >= 6 && num(s, "tilesleft") == 0, "and are then written one between two frames");
   check(num(s, "points") >= 20 && num(s, "lines") == num(s, "points") + 1, "a trail's points are all in its file once it stops");
   check(num(s, "walkpasses") >= 1 && num(s, "walkpasses") <= 5, "and with the screen in use are written every half a minute, not one by one");
+}
+
+// The card comes out in mid-write, at each write of a backup in turn.
+static void tPulled() {
+  printf("a card pulled out\n");
+  device("x0", "seeded");
+  start({"pulled"});
+  std::string s = said();
+  printf("          %s\n", s.c_str());
+  check(num(s, "before") == 1 && num(s, "after") == 0, "with the map open: noticed");
+  check(num(s, "waits") >= 0 && num(s, "waits") <= 6 && num(s, "looks") <= 2, "and waited for once, not at every tile");
+  check(num(s, "back") == 1, "put back: used again by itself");
+  check(num(s, "saidnone") == 1 && num(s, "chatwaits") <= 4, "older messages: says there is no card, and lets go of it");
+  device("x1", "seeded");
+  start({"day=2", "backup"});
+  std::string cc;
+  host::readAll("x1/cardchanges.txt", cc);
+  const int writes = atoi(cc.c_str());
+  int hurt = 0, lost = 0, stuck = 0;
+  std::string first;
+  for (int at = 1; at <= writes; at++) {
+    device("x1", "seeded");
+    if (start({"day=2", "sddead=" + std::to_string(at), "backup"}) != hw::DONE) stuck++;
+    if (!allOld(state())) hurt++;                       // the card in again
+    lose("flash nvs");
+    const State now = state();
+    if (!allOld(now) && !lost++) first = "write " + std::to_string(at) + ", " + show(now);
+  }
+  check(writes > 10 && !stuck && !hurt, ("out at each of the " + std::to_string(writes) + " writes of a backup: the device keeps all of it").c_str());
+  check(!lost, ("...and the card, back in, still restores everything (" + std::to_string(lost) + " don't" + (first.size() ? "; first: " + first : "") + ")").c_str());
 }
 
 static int num(const std::string& s, const char* k) {
@@ -1049,7 +1112,7 @@ static int tests(int argc, char** argv) {
   check(leftIn("seeded/flash", false) >= 6 && leftIn("seeded/nvs", false) >= 3 && leftIn("seeded/sd", false) >= 12, "and the search for old data finds it in all three places");
   const struct { const char* name; void (*fn)(); } PARTS[] = {
     {"normal", tNormal}, {"erase", tErase}, {"reset", tReset}, {"installer", tInstaller}, {"card", tCard},
-    {"alive", tAlive}, {"stalls", tStalls}, {"writer", tWriter}, {"pace", tPace}, {"full", tFull}, {"settings", tSettings}, {"leftover", tLeftover}, {"events", tEvents}, {"cutreset", tCutReset}, {"cutbackup", tCutBackup}, {"cutrestore", tCutRestore}, {"files", tFiles}};
+    {"alive", tAlive}, {"stalls", tStalls}, {"pulled", tPulled}, {"writer", tWriter}, {"pace", tPace}, {"full", tFull}, {"settings", tSettings}, {"leftover", tLeftover}, {"events", tEvents}, {"cutreset", tCutReset}, {"cutbackup", tCutBackup}, {"cutrestore", tCutRestore}, {"files", tFiles}};
   bool any = false;
   for (auto& p : PARTS) if (!only[0] || !strcmp(only, p.name)) { p.fn(); any = true; }
   if (!any) { printf("no part called %s\n", only); return 2; }

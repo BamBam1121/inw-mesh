@@ -98,7 +98,9 @@ bool has(const ConvKey& k) {
   if (!sdPutIn()) return false;              // asked as a menu opens: a full look with none in is half a second
   char path[40];
   pathFor(k, path, sizeof(path));
-  return SD.exists(path);
+  if (SD.exists(path)) return true;
+  sdStillIn();
+  return false;
 }
 
 static void wrap(const char* text, int cols, std::vector<String>& out) {
@@ -124,7 +126,7 @@ void read(const ConvKey& k, std::vector<String>& out, int max, int cols) {
   pathFor(k, path, sizeof(path));
   if (!sdMount()) { out.push_back("#no sd card"); return; }
   File f = SD.open(path, FILE_READ);
-  if (!f) return;
+  if (!f) { if (!sdStillIn()) out.push_back("#no sd card"); return; }
   // Only the end of the file: a chat can hold years of messages.
   const size_t TAIL = 96 * 1024;
   const size_t size = f.size();

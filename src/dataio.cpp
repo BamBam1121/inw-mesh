@@ -111,6 +111,7 @@ static uint32_t s_lookedAt = 0;
 static uint32_t s_failedAt = 0;
 static constexpr uint32_t SD_REST_MS = 300000;
 static void sdLookAgain() { s_lookedAt = 0; s_failedAt = 0; }
+static bool sdAnswers();
 
 void sdWriteFailed(const char* what) {
   if (!s_sd) return;
@@ -120,6 +121,23 @@ void sdWriteFailed(const char* what) {
   s_state = SD_UNREADABLE;
   s_failedAt = millis() | 1;
   logs.add(LOG_WARN, "sd card failed (%s), resting 5 min", what);   // log lines hold 44 characters
+}
+
+// Something on the card wasn't there or couldn't be read: is the card? Asked only then, as it
+// is a command to it (well under a millisecond while it is in). One taken out while mounted
+// went unnoticed until something was written: each tile the map looked for cost a second or
+// so of waiting, for as long as it was open. Let go, it is found again when it is put back.
+bool sdStillIn() {
+  if (!s_sd) return false;
+  if (!(disk_status(0) & STA_NOINIT)) return true;      // the only FAT volume here is number 0
+  SD.end();
+  s_sd = false;
+  sdLetGo();
+  s_state = SD_NONE;
+  s_lookedAt = millis() | 1;
+  if (sdAnswers()) { s_state = SD_UNREADABLE; s_failedAt = millis() | 1; }   // in, but not working: rests
+  logs.add(LOG_WARN, s_state == SD_NONE ? "sd card taken out" : "sd card failed (reading), resting 5 min");
+  return false;
 }
 
 bool sdMount() {

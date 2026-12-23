@@ -139,16 +139,16 @@ private:
     snprintf(path, sizeof(path), "%s/%d/%d/%d.jpg", base, s.z, s.x, s.y);
     if (!SD.exists(path)) {
       snprintf(path, sizeof(path), "%s/%d/%d/%d.png", base, s.z, s.x, s.y);
-      if (!SD.exists(path)) return false;
+      if (!SD.exists(path)) { sdStillIn(); return false; }
       png = true;
     }
     File f = SD.open(path, FILE_READ);
-    if (!f) return false;
+    if (!f) { sdStillIn(); return false; }
     const size_t len = f.size();
     if (!len || len > FILE_MAX) { f.close(); return false; }
     const size_t got = f.read(fileBuf, len);
     f.close();
-    if (got != len) return false;
+    if (got != len) { sdStillIn(); return false; }
     if (!s.spr) {
       s.spr = new lgfx::LGFX_Sprite();
       s.spr->setPsram(true);

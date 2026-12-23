@@ -66,6 +66,7 @@ static bool cardGone() { return faults.sdDeadAt && s_card >= faults.sdDeadAt; }
 bool readable(Store s) {
   if (s != CARD) return true;
   s_reads++;
+  if (faults.cardOut) { cardWaits++; return false; }        // taken out while mounted
   return !faults.cardDead && !cardGone() && !(faults.sdReadFailAt && s_reads >= faults.sdReadFailAt);
 }
 
@@ -376,7 +377,7 @@ bool hw::insertCard(const char* kind) {
   return putSector(0, b);
 }
 
-uint32_t hw::cardLooks = 0, hw::cardAsks = 0;
+uint32_t hw::cardLooks = 0, hw::cardAsks = 0, hw::cardWaits = 0;
 // A card told to start over answers 1 after a byte or two; an empty slot is all ones.
 uint8_t simCardByte(uint8_t out) {
   static int at = 0;
@@ -388,6 +389,7 @@ uint8_t simCardByte(uint8_t out) {
 }
 uint8_t sdcard_init(uint8_t, SPIClass*, int) { hw::cardLooks++; return cardIn() ? 0 : 0xFF; }
 uint8_t sdcard_uninit(uint8_t) { return 0; }
+uint8_t disk_status(uint8_t) { return !hw::active() || hw::readable(hw::CARD) ? 0 : STA_NOINIT; }
 uint8_t disk_initialize(uint8_t) { return cardIn() && !hw::cardGone() ? 0 : STA_NOINIT; }
 bool sd_read_raw(uint8_t, uint8_t* b, uint32_t sector) {
   if (!cardIn()) return false;
