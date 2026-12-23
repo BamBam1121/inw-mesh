@@ -1561,6 +1561,7 @@ static void usbCommands() {
     }
     // "shy" opens Camera Shy (again: a press). "sent": pictures of moving parts since the last
     // time it was asked, how many a second that is and what each took, drawn and sent.
+    if (!strcmp(line, "pace")) { const auto& p = flow::pace; Serial.printf("[pace] %u steps, %.1f ms apart, worst %u, %u over 60 ms\n", (unsigned)p.n, p.n > 1 ? (float)p.sum / (p.n - 1) : 0.0f, (unsigned)p.worst, (unsigned)p.late); flow::pace = {}; continue; }
     if (!strcmp(line, "shy")) {
       static View* shy = nullptr;
       if (nav.top() == shy) nav.press(); else { openCameraShy(); shy = nav.top(); }

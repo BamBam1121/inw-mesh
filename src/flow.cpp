@@ -13,7 +13,9 @@ constexpr int MAX_COLS = 480 / CELL + 3;
 constexpr int BLOBS = 4, RIPPLES = 4;
 // Once round, and how often the panel gets it, by the speed picked in Settings > Display.
 const uint16_t LOOP_MS[SPEEDS] = { 16000, 8000, 5000, 3000 };
-const uint8_t SWEEP_MS[SPEEDS] = { 110, 80, 60, 50 };
+// Under about 25 a second it is seen to step (it was 80 ms at the normal speed: it jumped).
+// The loop itself sends it here, some 25 ms a time: no closer than this.
+const uint8_t SWEEP_MS[SPEEDS] = { 45, 40, 40, 40 };
 int8_t s_speed = -1;                       // -1: not read yet
 
 struct Rgb { float r, g, b; };
@@ -199,8 +201,13 @@ bool lively() {
   for (const Ripple& r : s_rip) if (r.at && millis() - r.at < REACT_MS) return true;
   return false;
 }
-void frame() { advance(); }
-uint32_t sweepMs() { return lively() ? 50 : SWEEP_MS[speed()]; }
+Pace pace;
+void frame() {
+  const uint32_t gap = millis() - s_last;
+  if (pace.n++) { pace.worst = max(pace.worst, gap); pace.sum += gap; if (gap > 60) pace.late++; }
+  advance();
+}
+uint32_t sweepMs() { return SWEEP_MS[speed()]; }
 
 void band(const uint16_t* src, int w, int h, int y0, int rows, uint16_t* out, int x0, int x1) {
   x1 = min(x1, w);

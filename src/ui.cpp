@@ -802,7 +802,7 @@ bool Nav::slideTick(bool bar) {
   for (int i = 0; i < 2; i++) if (ovl >> i & 1) sendRows(OVL_Y0[i], OVL_Y1[i]);
   _d->endWrite();
   slideN++; slideUs += micros() - us;
-  return !_sentFlows || millis() - _flowAt < 4 * flow::sweepMs();       // a long turn of the wheel: the colours still move
+  return !_sentFlows || millis() - _flowAt < 320;       // a long turn of the wheel: the colours still move
 }
 
 // Every change of screen is animated (fx::transition): save what's showing now, and

@@ -41,6 +41,8 @@ uint32_t sweepMs();                        // how often the whole screen should 
 // The colours go on to now. Only as a whole picture is about to be sent: rows sent by
 // themselves in between are made with the colours the others already have.
 void frame();
+struct Pace { uint32_t n = 0, late = 0, worst = 0, sum = 0; };
+extern Pace pace;                          // how evenly it goes on (the USB "pace" prints it)
 // Rows y0.. of a finished picture (RGB565 as the sprite keeps it, high byte first), copied
 // to out with the flow behind them. x0, x1 (x0 a multiple of CELL): only that much of each row,
 // and out holds no more than that.
