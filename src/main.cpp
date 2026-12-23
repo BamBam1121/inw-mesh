@@ -237,7 +237,17 @@ uint16_t app::unread() {
   return cached;
 }
 
+// The animation draws from the other core while setup() draws the bar and the notes. The
+// screen library counts startWrite() without a lock, so two at once ended with one task giving
+// back a bus the other had taken (BusPanel): a restart while starting, again and again.
+// Whoever draws while the animation runs holds this.
+static SemaphoreHandle_t s_drawTurn = nullptr;
+struct BootDraw {
+  BootDraw() { if (s_drawTurn) xSemaphoreTakeRecursive(s_drawTurn, portMAX_DELAY); }
+  ~BootDraw() { if (s_drawTurn) xSemaphoreGiveRecursive(s_drawTurn); }
+};
 void app::applyDisplay() {
+  BootDraw turn;
   if (power::saver()) {             // dimmer, and asleep sooner; the saved settings are untouched
     dimmer.setFull(min<uint8_t>(ui_settings.brightness, 4));
     dimmer.setTimes(min<uint16_t>(ui_settings.dimSecs, 10) * 1000UL, min<uint16_t>(ui_settings.sleepSecs, 30) * 1000UL);
@@ -252,6 +262,7 @@ void app::applyHaptics() { haptic.setMode(ui_settings.vibeMode); }
 const ThemeSpec& app::themeSpec() { return themes::spec(ui_settings.themeId); }
 
 void app::applyTheme() {
+  BootDraw turn;
   const ThemeSpec& th = themeSpec();
   theme.apply(display, th.palette, th.style);
   theme.own = themes::isCustom(ui_settings.themeId) && themes::valid(ui_settings.themeId);
@@ -1881,12 +1892,12 @@ static void bootAnimTask(void*) {
     while (s_animRun) {
       spr.fillScreen(theme.bg);
       drawLogoMark(spr, -LOGO_X, -LOGO_Y, millis() - t0, true);
-      spr.pushSprite(&display, LOGO_X, LOGO_Y);
+      { BootDraw turn; spr.pushSprite(&display, LOGO_X, LOGO_Y); }
       vTaskDelay(pdMS_TO_TICKS(40));
     }
     spr.fillScreen(theme.bg);                            // leave the still mark behind
     drawLogoMark(spr, -LOGO_X, -LOGO_Y, 0, false);
-    spr.pushSprite(&display, LOGO_X, LOGO_Y);
+    { BootDraw turn; spr.pushSprite(&display, LOGO_X, LOGO_Y); }
     spr.deleteSprite();
   }
   xSemaphoreGive(s_animDone);
@@ -1895,6 +1906,7 @@ static void bootAnimTask(void*) {
 }
 
 static void bootAnimStart() {
+  s_drawTurn = xSemaphoreCreateRecursiveMutex();
   s_animDone = xSemaphoreCreateBinary();
   if (!s_animDone) return;                               // no animation, boot goes on as before
   s_animRun = true;
@@ -2059,6 +2071,7 @@ static void bootTimingReport() {
 }
 
 static void bootStep(const char* what, bool ok, const char* detail = nullptr) {
+  BootDraw turn;
   s_bootStep = min(s_bootStep + 1, BOOT_STEPS);
   const uint32_t at = millis();
   const uint32_t took = at - (s_bootStepAt ? s_bootStepAt : s_bootT0);
@@ -2080,6 +2093,7 @@ static void bootStep(const char* what, bool ok, const char* detail = nullptr) {
 }
 
 static void bootNote(const char* msg) {      // a long step the user should know about
+  BootDraw turn;
   display.setFont(&fonts::Font2);
   display.fillRect(0, 194, L::W, 28, theme.bg);
   display.setTextColor(theme.amber, theme.bg);
@@ -2217,7 +2231,7 @@ void setup() {
     // First boot on this partition table: the store has to be formatted once.
     bootNote("first start: preparing storage, this takes a few minutes");
     fsOk = SPIFFS.begin(true, "/spiffs", 10, storeLabel);
-    display.fillRect(0, 194, L::W, 28, theme.bg);
+    { BootDraw turn; display.fillRect(0, 194, L::W, 28, theme.bg); }
   }
   bootStep("storage", fsOk);
   if (fsOk) report::begin();       // restarted from a crash: file what happened
