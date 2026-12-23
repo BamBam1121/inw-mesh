@@ -141,7 +141,7 @@ public:
     if (history.unread(k)) _newAfter = history.readMark(k);
     _compose = draftOf(k);
     refresh();                             // marks it read
-    openAtNew();
+    if (ui_settings.chatOpens != 1) openAtNew();
     // A room server only talks to logged-in clients; try the guest login once.
     ContactInfo* c = contact();
     if (c && c->type == ADV_TYPE_ROOM && g_node->loginState(c->id.pub_key) == 0)

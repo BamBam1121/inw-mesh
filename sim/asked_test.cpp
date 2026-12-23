@@ -232,6 +232,32 @@ int askedTest(void (*shot)(const char*)) {
   ok(says("new number 20.") && !says("NEW"), "opened again: on the newest");
   history.add(inw, 0, ST_RECV, "Ridge Runner", "and one more", sim::epoch, 1, 20); idle(1500);
   ok(says("and one more"), "what comes in shows at once");
+  // Asked for in Settings > Messages: at the newest, with the line where it was.
+  clear(); app::openSettings(); nav.cancelTransition(); idle(100);
+  nav.top()->key('m'); nav.top()->press(); nav.cancelTransition(); idle(100);
+  ok(pick("chats open at"), "Settings > Messages has where a chat opens");
+  const bool first = says("first unread");
+  for (int t = 0; t < 6; t++) { ui_settings.themeId = t; app::applyTheme(); idle(100); snprintf(nm, sizeof(nm), "opens_t%d", t); shot(nm); }
+  ui_settings.themeId = 0; app::applyTheme();
+  nav.top()->rotate(-1); idle(300);          // values go up when the wheel turns up
+  const bool newest = says("newest") && ui_settings.chatOpens == 1;
+  nav.top()->rotate(-1); nav.top()->rotate(1); idle(300);
+  const bool back = says("first unread") && !ui_settings.chatOpens;
+  nav.top()->rotate(-1); nav.top()->press(); idle(300);
+  ok(first && newest && back && ui_settings.chatOpens == 1, "first unread at first, newest one step on, and back");
+  for (int c = 0; c < 3; c++) {
+    ui_settings.compactChat = c == 1; ui_settings.chatText = c == 2 ? 2 : 0;
+    clear(); history.clearConv(inw);
+    for (int i = 1; i <= 20; i++) { char s[40]; snprintf(s, sizeof(s), "new number %d.", i); history.add(inw, 0, ST_RECV, "Ridge Runner", s, sim::epoch - 3600 + i * 60, 1, 20); }
+    app::openThreadForChannel(1); nav.cancelTransition(); idle(100);
+    ok(says("new number 20.") && !says("new number 1.") && !says("newer") && !history.unread(inw), c == 1 ? "opened at the newest, lines" : c ? "opened at the newest, extra large" : "opened at the newest");
+    if (!c) {
+      for (int i = 0; i < 30; i++) { nav.top()->rotate(-1); idle(300); }
+      ok(says("NEW") && says("new number 1."), "up there is the line where the new ones begin");
+      shot("opens_newest_up");
+    }
+  }
+  ui_settings.chatOpens = 0; ui_settings.compactChat = false; ui_settings.chatText = 0;
   // Midnight with the chat open.
   clear(); history.clearConv(inw);
   history.add(inw, 0, ST_RECV, "Ridge Runner", "and one more", sim::epoch, 1, 20);

@@ -91,6 +91,7 @@ struct UiSettings {
   uint8_t  mapNodes      = 0;         // map: 0 every node with a position, 1 only favourites, 2 none (GitHub #10)
   uint8_t  chatText      = 0;         // chat message text: 0 normal, 1 large, 2 extra large (GitHub #14)
   bool     gamesQuiet    = false;     // the games' own sounds off (games: v)
+  uint8_t  chatOpens     = 0;         // a chat with unread messages opens: 1 at the newest, anything else at the first unread
 
   void load();
   void save();

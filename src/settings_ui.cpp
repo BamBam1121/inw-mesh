@@ -925,6 +925,8 @@ static void messagesMenu() {
              },
              [](int d) { const int now = ui_settings.chatText <= 2 ? ui_settings.chatText : 0;
                           ui_settings.chatText = (uint8_t)constrain(now + d, 0, 2); markUiDirty(); });
+  m->adjust("chats open at", []() -> String { return ui_settings.chatOpens == 1 ? "newest" : "first unread"; },
+             [](int d) { ui_settings.chatOpens = d > 0 ? 1 : 0; markUiDirty(); });
   tg(*m, "ignore 1-character posts", &ui_settings.ignoreOneChar);
   tg(*m, "distances in miles", &ui_settings.miles);
   m->submenu("quick replies", [] { quickRepliesMenu(); });
