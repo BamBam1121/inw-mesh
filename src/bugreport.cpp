@@ -8,6 +8,7 @@
 #include <esp_system.h>
 #include <esp_core_dump.h>
 #include <esp_random.h>
+#include "crashnote.h"
 #include "logstore.h"
 #include "app.h"
 #include "netwifi.h"
@@ -270,8 +271,14 @@ void begin() {
   }
   // A restart with nothing to show for it - no dump, and the last run's lines gone -
   // is what the installer's own reset looks like. There is nothing in it to act on.
-  if (!dump && !s_prev.length()) { free(s); return; }
-  String j = header("crash", resetName(rr));
+  // (The panic handler's own few lines, crashnote.h, are something to act on.)
+  const CrashNote* note = crashed ? crashnote::last() : nullptr;
+  const bool noted = note && note->noted;
+  if (!dump && !noted && !s_prev.length()) { free(s); return; }
+  char why[80], at[48] = "";
+  if (note) note->where(at, sizeof(at));
+  snprintf(why, sizeof(why), "%s%s%s", resetName(rr), at[0] ? " " : "", at);
+  String j = header("crash", why);
   if (dump) {
     if (read && s) {
       char b[96];
@@ -293,8 +300,33 @@ void begin() {
     }
     esp_core_dump_image_erase();             // one report per crash
   }
+  // No dump, or one that couldn't be read: what the panic handler kept.
+  if (noted && !(read && s)) {
+    char b[96];
+    String task;
+    jsonEscape(task, String(note->task));
+    snprintf(b, sizeof(b), ",\"task\":\"%s\",\"pc\":\"0x%08lx\",\"cause\":%lu,\"vaddr\":\"0x%08lx\"",
+             task.c_str(), (unsigned long)note->pc, (unsigned long)note->cause, (unsigned long)note->vaddr);
+    j += b;
+    j += ",\"backtrace\":\"";
+    for (int i = 0; i < note->calls; i++) {
+      snprintf(b, sizeof(b), "%s0x%08lx", i ? " " : "", (unsigned long)note->call[i]);
+      j += b;
+    }
+    char own[17] = "";
+    esp_ota_get_app_elf_sha256(own, sizeof(own));
+    j += "\",\"elf_sha\":\"";
+    j += own;
+    j += "\"";
+  }
   free(s);
   j += ",\"log\":\"";
+  if (noted) {
+    char b[96];
+    snprintf(b, sizeof(b), "[%s, core %u%s, %lu s after start]\n", note->reason, note->core,
+             note->inInterrupt ? ", in an interrupt" : "", (unsigned long)note->atS);
+    jsonEscape(j, String(b));
+  }
   jsonEscape(j, s_prev.length() ? s_prev : String("(the log didn't survive: the power was cut)"));
   j += "\"}";
   save(j);

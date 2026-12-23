@@ -14,6 +14,7 @@ namespace wifi {
   void tick();                  // from loop
   void setEnabled(bool on, bool background = false);   // background: the radio starts in a task, not in the caller
   bool enabled();
+  bool switching();                              // the radio is being started or stopped
   bool connected();
   const char* statusText();     // "home-net 192.168.1.40 -61 dBm" / "joining home-net..." / "home-net: wrong password?"
   const char* shortStatus();    // for a tile: "off" / the network / "wrong password?" / "searching"

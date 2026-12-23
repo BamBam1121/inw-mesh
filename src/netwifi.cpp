@@ -24,6 +24,7 @@ static Saved s_test;                         // a one-off join from USB (dev bui
 static uint8_t s_count = 0;
 static WifiSwitch s_switch;                  // on or off, and the radio on its way there
 static bool s_scanning = false;
+static int s_joinNow = -1;                   // just saved: joined as soon as the radio is up
 static int s_scanResults = -1;
 static uint8_t s_try = 0;
 static uint32_t s_nextTry = 0;
@@ -181,7 +182,7 @@ void begin() {
 // Starting the Wi-Fi radio takes about a second, and done from the loop that is a second
 // with the screen frozen under the switch that was just pressed. In the background it is
 // started and stopped in a task of its own and tick() waits for it; anything that needs the
-// radio at once (a scan, a join) waits for it too.
+// radio (a scan, a join) is done by tick() too, once it is up.
 static void radioUp() {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
@@ -197,14 +198,16 @@ static void switchTask(void*) {
   s_switch.work(radioUp, radioDown);
   vTaskDelete(nullptr);
 }
+#if INW_DEV
 static void waitStarted() { while (s_switch.busy()) delay(10); }
+#endif
 
 void setEnabled(bool on, bool background) {
   if (on == s_switch.on()) return;
   if (on && power::wifiMustWait()) return;   // battery too flat: power.cpp starts it once it can
   s_misses = 0;                          // a fresh start: try straight away again
   if (!on) {
-    s_joinSlot = -1;
+    s_joinSlot = s_joinNow = -1;
     s_scanning = s_scanWanted = false;
     s_wasConnected = false;
   }
@@ -214,6 +217,7 @@ void setEnabled(bool on, bool background) {
 }
 
 bool enabled() { return s_switch.on(); }
+bool switching() { return s_switch.busy(); }
 bool connected() { return s_switch.on() && !s_switch.busy() && WiFi.status() == WL_CONNECTED; }
 const char* ssid() { static char b[33]; strlcpy(b, connected() ? WiFi.SSID().c_str() : "", sizeof(b)); return b; }
 
@@ -250,8 +254,21 @@ const char* savedState(uint8_t i) {
   return s_result[i] > J_OK ? resultText(s_result[i]) : "";
 }
 
+static void joinSaved() {
+  const int slot = s_joinNow;
+  if (slot < 0) return;
+  s_joinNow = -1;
+  s_result[slot] = J_NONE;
+  s_misses = 0;
+  s_scanning = s_scanWanted = false;            // the join goes first
+  WiFi.disconnect();
+  join(slot);
+  s_nextTry = millis() + 20000;
+}
+
 void tick() {
   if (!s_switch.on() || s_switch.busy()) return;
+  joinSaved();
   const bool c = WiFi.status() == WL_CONNECTED;
 
   // How the join under way ended. Wrong passwords are retried less often: every
@@ -324,15 +341,9 @@ void save(const char* ss, const char* pass) {
   strlcpy(s_saved[slot].ssid, ss, sizeof(s_saved[slot].ssid));
   strlcpy(s_saved[slot].pass, pass, sizeof(s_saved[slot].pass));
   store();
-  if (!s_switch.on()) { ui_settings.wifiOn = true; ui_settings.save(); setEnabled(true); }
-  if (!s_switch.on()) return;                            // held back: saved, and joined when it starts
-  waitStarted();
-  s_result[slot] = J_NONE;
-  s_misses = 0;
-  s_scanning = s_scanWanted = false;            // the join goes first
-  WiFi.disconnect();
-  join(slot);
-  s_nextTry = millis() + 20000;
+  if (!s_switch.on()) { ui_settings.wifiOn = true; ui_settings.save(); setEnabled(true, true); }
+  if (!s_switch.on()) return;                   // held back: saved, and joined when it starts
+  s_joinNow = slot;                             // tick() joins it, once the radio is up
 }
 
 void forget(uint8_t i) {
@@ -342,19 +353,19 @@ void forget(uint8_t i) {
   s_count--;
   memset(&s_saved[s_count], 0, sizeof(Saved));
   s_result[s_count] = J_NONE;
+  if (s_joinNow == i) s_joinNow = -1; else if (s_joinNow > i) s_joinNow--;
   if (s_joinSlot == i) s_joinSlot = -1; else if (s_joinSlot > i) s_joinSlot--;
   if (s_lastSlot == i) s_lastSlot = -1; else if (s_lastSlot > i) s_lastSlot--;
   store();
 }
 
 void startScan() {
-  if (!s_switch.on()) setEnabled(true);
+  if (!s_switch.on()) setEnabled(true, true);
   if (!s_switch.on()) { s_scanning = s_scanWanted = false; s_scanResults = 0; return; }   // held back
-  waitStarted();
   s_scanResults = -1;
   s_scanning = s_scanWanted = true;
   s_scanAt = millis();
-  tryStartScan();
+  s_scanTryAt = millis() - 1000;                // tick() starts it, once the radio is up
 }
 bool scanDone() { return !s_scanning && s_scanResults >= 0; }
 

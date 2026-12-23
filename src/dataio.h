@@ -10,6 +10,7 @@
 
 bool sdMount();
 bool sdMounted();
+bool sdPutIn();                        // the same, but a card put in since is found: cheap with none in
 // A write to the mounted card failed: the card is let go and not tried again for
 // 5 minutes (each failed try costs ~0.3 s on the bus the radio shares). what: for the log.
 void sdWriteFailed(const char* what);

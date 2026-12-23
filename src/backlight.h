@@ -10,13 +10,14 @@ class Backlight {
 public:
     static constexpr uint8_t MAX_LEVEL = 16;   // 0 is off, 1 dimmest, 16 brightest
 
-    void begin(uint8_t pin) {
+    // Lit at once at `level`, so the panel shows even if the start stalls before the dimmer's
+    // first tick. Not at full, where LOW->HIGH lands: whoever starts it in the dark was dazzled.
+    void begin(uint8_t pin, uint8_t level = MAX_LEVEL) {
         _pin = pin;
         pinMode(_pin, OUTPUT);
-        // LOW->HIGH lands on level 16, so the panel is lit even if boot stalls
-        // before the dimmer's first tick.
-        digitalWrite(_pin, HIGH);
-        _level = MAX_LEVEL;
+        digitalWrite(_pin, LOW);
+        _level = 0; _offAt = micros();           // off for sure: the count starts from there
+        setLevel(level);
     }
 
     // 2026-11-20: the screen now and then woke black with the keyboard lit, and came

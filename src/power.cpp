@@ -154,7 +154,7 @@ static void wifiHeldTick() {
   if (!s_wifiHeld || battery.millivolts() < 3400) return;
   if (dimmer.asleep() && !battery.pluggedIn()) return;   // Wi-Fi rests in the dark (main.cpp)
   s_wifiHeld = false;
-  if (ui_settings.wifiOn && !s_saver) wifi::setEnabled(true);   // saver on: exitSaver() starts it
+  if (ui_settings.wifiOn && !s_saver) wifi::setEnabled(true, true);   // saver on: exitSaver() starts it
 }
 
 static void enterSaver(bool automatic, bool atBoot = false) {
@@ -163,7 +163,7 @@ static void enterSaver(bool automatic, bool atBoot = false) {
   s_auto = automatic;
   s_wifiWas = wifi::enabled() || ui_settings.wifiOn;   // at boot it is wanted but not started yet
   s_bleWas = bleEnabled();
-  if (wifi::enabled()) wifi::setEnabled(false);
+  if (wifi::enabled()) wifi::setEnabled(false, true);
   if (s_bleWas) bleSetEnabled(false);
   if (ui_settings.gpsOn) gpsPower(false);
   app::applyDisplay();
@@ -177,7 +177,7 @@ static void enterSaver(bool automatic, bool atBoot = false) {
 static void exitSaver(const char* why) {
   if (!s_saver) return;
   s_saver = false;
-  if (s_wifiWas) wifi::setEnabled(true);
+  if (s_wifiWas) wifi::setEnabled(true, true);
   if (s_bleWas) bleSetEnabled(true);
   if (ui_settings.gpsOn) gpsPower(true);
   app::applyDisplay();

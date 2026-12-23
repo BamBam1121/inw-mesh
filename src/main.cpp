@@ -32,6 +32,7 @@
 #include <SD.h>
 #include <time.h>
 #include "board_pins.h"
+#include "crashnote.h"
 #include "display_config.h"
 #include "io_expander.h"
 #if INW_DEV
@@ -1071,6 +1072,21 @@ static void usbCommands() {
     if (themeCommand(line)) continue;
 #if INW_DEV   // the rest is for the developer build (pio run -e t-lora-pager-dev), never a release:
               // diagnostics, remote control for screenshots, test commands
+    // "crash", then "crash last" after the restart: a crash on purpose, to see what is kept of it (crashnote.h) and what the report says.
+    if (!strcmp(line, "crash")) { Serial.println("crashing"); Serial.flush(); delay(50); *(volatile int*)4 = 1; }
+    if (!strcmp(line, "crash last")) {
+      const CrashNote* c = crashnote::last();
+      char at[48] = "";
+      if (c) c->where(at, sizeof(at));
+      Serial.printf("last run: %s; %s\n", c ? at : "no note", c && c->noted ? c->reason : "no crash noted");
+      if (c && c->noted) {
+        Serial.printf("  task %s core %u%s pc 0x%08lx cause %lu vaddr 0x%08lx at %lu s:", c->task, c->core, c->inInterrupt ? " (interrupt)" : "",
+                      (unsigned long)c->pc, (unsigned long)c->cause, (unsigned long)c->vaddr, (unsigned long)c->atS);
+        for (int i = 0; i < c->calls; i++) Serial.printf(" 0x%08lx", (unsigned long)c->call[i]);
+        Serial.println();
+      }
+      continue;
+    }
     // Radio repair tests: knock the chip out of its settings the way it was found
     // (2026-11-19: standby, packet type 16, MeshCore idle and unable to start receive)
     // and watch radioDeafWatch() put it right. "radio setup" sets it up again at once.
@@ -2045,6 +2061,7 @@ static void bootStep(const char* what, bool ok, const char* detail = nullptr) {
   Serial.printf("[boot] %-18s %s %5lums (%lums in) %s\n", what, ok ? "ok" : "FAILED",
                 (unsigned long)took, (unsigned long)(at - s_bootT0), detail ? detail : "");
   s_bootStepAt = at;
+  crashnote::reached(what);
   // Native USB re-enumerates during a reset, so the early lines above are lost to
   // anyone watching from a PC. Keep them and print the lot once at the end.
   if (s_bootStep <= BOOT_STEPS) { s_stepName[s_bootStep - 1] = what; s_stepMs[s_bootStep - 1] = took; }
@@ -2079,13 +2096,16 @@ void setup() {
   Serial.begin(115200);
   delay(150);
   Serial.println("\n[INW] boot " FW_VERSION);
-  static const char* RESET[] = {"unknown", "power on", "external", "software", "crash",
-                                 "interrupt watchdog", "task watchdog", "watchdog", "deep sleep",
-                                 "brownout", "sdio"};
   const int rr = (int)esp_reset_reason();
   report::capture();            // the last run's log lines, before this run's first one
-  logs.add(rr == ESP_RST_POWERON || rr == ESP_RST_SW ? LOG_INFO : LOG_WARN, "boot %s, last reset: %s",
-           FW_VERSION, rr < 11 ? RESET[rr] : "?");
+  crashnote::begin();           // where the last run was, if it ended by itself
+  {
+    const bool byItself = (rr >= ESP_RST_PANIC && rr <= ESP_RST_WDT) || rr == ESP_RST_BROWNOUT;
+    char at[48] = "";
+    if (byItself && crashnote::last()) crashnote::last()->where(at, sizeof(at));
+    logs.add(rr == ESP_RST_POWERON || rr == ESP_RST_SW ? LOG_INFO : LOG_WARN, "start %s: %s%s%s",
+             FW_VERSION, endedInWords(rr), at[0] ? " " : "", at);
+  }
   ui_settings.load();
   const bool ecoOk = power::initEco();
   themes::load();
@@ -2121,8 +2141,7 @@ void setup() {
   display.setRotation(TFT_ROTATION);
   app::applyTheme();
   if (digitalRead(PIN_BUTTON) == LOW) {        // BOOT held: hardware self test
-    backlight.begin(PIN_TFT_BL);
-    backlight.setLevel(12);
+    backlight.begin(PIN_TFT_BL, 12);
     bringup::scanToSerial(Wire);
     bringup::report(display, Wire);
     while (digitalRead(PIN_BUTTON) == LOW) delay(10);
@@ -2130,7 +2149,7 @@ void setup() {
   }
   drawBootLogo();
   bootAnimStart();
-  backlight.begin(PIN_TFT_BL);
+  backlight.begin(PIN_TFT_BL, max<uint8_t>(ui_settings.brightness, 1));
   dimmer.begin(&backlight, ui_settings.brightness, 3, ui_settings.dimSecs * 1000UL, ui_settings.sleepSecs * 1000UL);
   dimmer.onScreenState(power::updateCpu);
 
@@ -2279,6 +2298,8 @@ void setup() {
   nav.push(makeHomeView());
   if (!ecoOk) nav.toast("could not restore ECO setting", 4000);
   ota::announce();                                // "Updated, now on X" after an update restarted it
+  // It went off in someone's hand: say why, or it looks like a fault.
+  if (rr == ESP_RST_BROWNOUT) nav.toast("restarted: battery too low", 5000);
   if (history.rescued()) {
     char msg[48];
     snprintf(msg, sizeof(msg), "%u lost messages put back", (unsigned)history.rescued());
@@ -2319,6 +2340,7 @@ void setup() {
     logs.add(LOG_WARN, "launcher: on the shared storage, another firmware can erase it");
     nav.banner("Launcher", "install the -full.bin to keep your data", 10000);
   }
+  crashnote::running();
 }
 
 // ---- loop -------------------------------------------------------------------------------------------
@@ -2867,7 +2889,7 @@ void loop() {
     meshBlock == 2 ? SleepReason::MeshTxQueue : meshBlock == 3 ? SleepReason::MeshAllocated :
     SleepReason::RadioNotRx);
   power::SleepInputs idle{dimmer.asleep(), jingle.playing() || gsnd::busy(), battery.pluggedIn(),
-    bleEnabled(), wifi::enabled(), s_gpsRail,
+    bleEnabled(), wifi::enabled() || wifi::switching(), s_gpsRail,
     g_node && (meshBlock != 0 || !radioReceiving), s_radioOk,
     motion::needsFastPolling(), foreground, app::nfcActive(), motion::irqWatch(), now + deadline.ms()};
   const bool candidate = power::lightSleep() && power::cpuSaving() && idle.screenOff &&

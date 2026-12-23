@@ -78,6 +78,9 @@ static void writeAll() {
 }
 
 void tick(bool screenDark) {
+  // A card put in while it runs is found by itself, before anyone asks for what is on it.
+  static uint32_t askedAt = 0;
+  if (screenDark && !sdMounted() && millis() - askedAt > 60000) { askedAt = millis(); sdPutIn(); }
   if (!s_n) return;
   if (s_restAt && millis() - s_restAt < 300000) return;
   s_restAt = 0;
@@ -92,7 +95,7 @@ void tick(bool screenDark) {
 
 bool has(const ConvKey& k) {
   for (int i = 0; i < s_n; i++) if (s_q[i].conv == k) return true;
-  if (!sdMounted()) return false;            // asked as a menu opens: looking for a card with none in is half a second
+  if (!sdPutIn()) return false;              // asked as a menu opens: a full look with none in is half a second
   char path[40];
   pathFor(k, path, sizeof(path));
   return SD.exists(path);

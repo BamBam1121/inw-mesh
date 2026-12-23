@@ -53,6 +53,8 @@ static bool mapCard() {
   static uint32_t triedAt = 0;
   static bool tried = false;
   if (sdMounted()) return true;
+  static uint32_t askedAt = 0;                      // one put in meanwhile: that costs next to nothing to ask
+  if (tried && millis() - askedAt > 3000) { askedAt = millis(); if (sdPutIn()) return true; }
   if (tried && millis() - triedAt < (s_mapNew ? 20000 : 120000)) return false;
   tried = true; s_mapNew = false;
   triedAt = millis();

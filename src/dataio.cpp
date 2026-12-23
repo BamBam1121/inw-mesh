@@ -146,6 +146,38 @@ bool sdMount() {
   return s_sd;
 }
 bool sdMounted() { return s_sd; }
+
+// Does a card answer? Told to start over (CMD0) one says 1 within a few bytes, an empty slot
+// says nothing. A look (sdProbe) takes half a second to be sure of that; this takes one
+// thousandth, so it can be asked with the screen in use.
+static bool sdAnswers() {
+  static const uint8_t GO_IDLE[] = {0xFF, 0x40, 0, 0, 0, 0, 0x95};
+  inw_spi.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI, -1);   // no-op if the radio already did
+  pinMode(PIN_SD_CS, OUTPUT);
+  digitalWrite(PIN_SD_CS, HIGH);
+  inw_spi.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
+  for (int i = 0; i < 10; i++) inw_spi.transfer(0xFF);
+  digitalWrite(PIN_SD_CS, LOW);
+  for (uint8_t b : GO_IDLE) inw_spi.transfer(b);
+  uint8_t r = 0xFF;
+  for (int i = 0; i < 9 && (r & 0x80); i++) r = inw_spi.transfer(0xFF);
+  digitalWrite(PIN_SD_CS, HIGH);
+  inw_spi.transfer(0xFF);
+  inw_spi.endTransaction();
+  return r == 1;
+}
+// Has a card been put in since? It is mounted then, once: one that will not be is left alone
+// until it has been out of the slot.
+bool sdPutIn() {
+  static bool refused = false, out = false;
+  if (s_sd) return true;
+  if (!sdAnswers()) { out = true; return false; }
+  if (out) { out = refused = false; s_failedAt = 0; }              // another one, or the same put back
+  if (refused || (s_failedAt && millis() - s_failedAt < SD_REST_MS)) return false;
+  s_lookedAt = 0;
+  refused = !sdMount();
+  return s_sd;
+}
 uint64_t sdFreeBytes() { return s_sd ? SD.totalBytes() - SD.usedBytes() : 0; }
 
 SdState sdState() {
