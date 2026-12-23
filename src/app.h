@@ -86,6 +86,7 @@ namespace app {
   void openMap(double lat = 0, double lon = 0, const char* focusName = nullptr);
   void openTools();
   void openSettings();
+  void openKeys();         // what the keys do, and where #, $ and emoji are
   void openThreadForContact(const uint8_t* pub);
   void openThreadForChannel(int idx);
   void openContactDetail(const uint8_t* pub);

@@ -261,6 +261,7 @@ void app::openTools() {
   m->action("top header: sensors, IO9", [] { ext::openPage(); });
   m->action("device info", [] { deviceInfoPage(); });
   m->action("log", [] { logsPage(); });
+  m->submenu("keys: where #, $ and emoji are", [] { app::openKeys(); });
   // Something looks wrong and nothing crashed: send the log as it is now.
   // First a box for what happened: a log alone doesn't say which screen or what was
   // wrong. Left empty, the log goes without; backed out of, nothing is sent.

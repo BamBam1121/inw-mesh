@@ -497,24 +497,34 @@ uint16_t History::totalUnread() {
 
 void History::markRead(const ConvKey& k) {
   HistMsg* l = last(k);
-  if (!l) return;
+  if (l && readUpTo(k, l->id)) { saveReads(); gen++; }
+}
+
+void History::markAllRead() {
+  uint16_t n;
+  const Chat* c = chats(n);
+  bool any = false;
+  for (uint16_t i = n; i-- > 0; ) if (c[i].unread && readUpTo(c[i].k, c[i].last->id)) any = true;   // the latest last: its mark is dropped last
+  if (any) { saveReads(); gen++; }
+}
+
+bool History::readUpTo(const ConvKey& k, uint32_t id) {
   for (uint8_t i = 0; i < _readCount; i++) {
     if (_reads[i].k == k) {
-      if (_reads[i].id == l->id) return;
+      if (_reads[i].id == id) return false;
       // To the end: when it is full the one dropped is the one longest unopened, not the
       // first ever made (Public, whose whole history then turned unread).
       memmove(_reads + i, _reads + i + 1, sizeof(ReadMark) * (_readCount - i - 1));
-      _reads[_readCount - 1] = { k, l->id };
-      saveReads(); gen++;
-      return;
+      _reads[_readCount - 1] = { k, id };
+      return true;
     }
   }
   if (_readCount == READ_MAX) {       // drop the oldest mark
     memmove(_reads, _reads + 1, sizeof(ReadMark) * (READ_MAX - 1));
     _readCount--;
   }
-  _reads[_readCount++] = { k, l->id };
-  saveReads(); gen++;
+  _reads[_readCount++] = { k, id };
+  return true;
 }
 
 void History::clearConv(const ConvKey& k) {

@@ -1,5 +1,6 @@
 #include "app.h"
 #include "node.h"
+#include "selfcli.h"
 #include "history.h"
 #include "notify.h"
 #include "clip.h"
@@ -285,7 +286,7 @@ public:
   explicit TerminalView(const uint8_t* pub) { memcpy(_pub, pub, 32); }
   bool wantsAllKeys() override { return true; }
   void tick() override {
-    if (g_node && g_node->cliGen != _gen) { _gen = g_node->cliGen; _scroll = 0; dirty = true; }
+    if (g_node && g_node->cliGen != _gen) { wrap(); dirty = true; }      // a reply came in
     if (millis() - _blink > 530) { _blink = millis(); _caret = !_caret; _box = true; }
   }
   // Typing and the cursor's blink: the line you type in, alone.
@@ -309,16 +310,25 @@ public:
   }
   void rotate(int d) override {
     if (!g_node) return;
-    _scroll = constrain(_scroll - d, 0, max(0, (int)g_node->cliCount - 7));
+    _scroll = constrain(_scroll - d, 0, max(0, (int)_rows.size() - LINES));
     dirty = true;
   }
   void press() override {
     if (_cmd.length()) { run(); return; }
     auto* m = new MenuView("Commands");
     if (g_node && g_node->isSelf(_pub)) {
-      for (const char* c : {"help", "ver", "clock", "advert", "advert.zerohop", "get name", "get radio", "get tx",
-                            "get agc.reset.interval", "get public.key", "stats-core", "stats-radio", "stats-packets"})
-        m->action(c, [c] { nav.pop(); if (g_node) g_node->sendCli(g_node->self_id.pub_key, c); });
+      m->action("help", [this] { nav.pop(); send("help"); });
+      // A setting: its words go in the command line, to be finished there. One that can only
+      // be read is read.
+      for (int i = 0; selfcli::name(i); i++) {
+        const String c = String(selfcli::canSet(i) ? "set " : "get ") + selfcli::name(i);
+        m->value(c, [i] { return selfcli::now(i); }, [this, i, c] {
+          nav.pop();
+          if (selfcli::canSet(i)) { _cmd = c + " "; dirty = true; } else send(c);
+        });
+      }
+      for (const char* c : {"ver", "clock", "advert", "advert.zerohop", "gps advert", "stats-core", "stats-radio", "stats-packets", "reboot"})
+        m->action(c, [this, c] { nav.pop(); send(c); });
       m->action("clear this log", [] { nav.pop(); if (g_node) g_node->cliClear(); });
       nav.push(m);
       return;
@@ -355,6 +365,7 @@ public:
     if (_caret) g.fillRect(29 + g.textWidth(tail), y + 5, 2, 14, t.green);
   }
 private:
+  static constexpr int LINES = 8, LINE_H = 17;
   void drawLog(Canvas& g) {
     const Theme& t = nav.theme();
     ContactInfo* c = g_node ? g_node->contact(_pub) : nullptr;
@@ -364,25 +375,64 @@ private:
     const bool self = g_node && g_node->isSelf(_pub);
     if (self) strlcpy(title, "Console", sizeof(title));
     drawHeader(g, title, self ? "this device" : ls == 2 ? (g_node->loginIsAdmin() ? "admin" : "guest") : ls == 1 ? "logging in" : "not logged in");
-    const int lines = 8, top = L::BODY_Y + 2;
-    const int n = g_node ? g_node->cliCount : 0;
-    const int first = max(0, n - lines - _scroll);
-    for (int i = 0; i < lines && first + i < n; i++) {
-      const char* l = g_node->cliLog[first + i];
-      char safe[80];
-      sanitize(l, safe, sizeof(safe));
-      richFit(g, safe, L::W - 18);
+    const int top = L::BODY_Y + 2;
+    if (g_node && g_node->cliGen != _gen) wrap();
+    const int n = _rows.size();
+    const int first = max(0, n - LINES - _scroll);
+    for (int i = 0; i < LINES && first + i < n; i++) {
+      const int y = top + i * LINE_H;
+      const Row& r = _rows[first + i];
+      const char* l = g_node->cliLog[r.line];
+      char safe[InwNode::CLI_LEN];
+      sanitize(l + 2, safe, sizeof(safe));
       g.setTextColor(l[0] == '>' ? t.green : t.txt, t.bg);
-      g.drawString(safe, 10, top + i * 17);
+      if (l[0] == '>' && !r.from) g.drawString(">", 10, y);
+      drawRich(g, safe + r.from, 20, y, r.len);
     }
     if (!n) { g.setTextColor(t.dim, t.bg); g.drawString("type a command, or press for a list", 10, top + 4); }
   }
   void run() {
     if (!g_node || !_cmd.length()) return;
-    if (!g_node->sendCli(_pub, _cmd.c_str())) nav.toast("send failed");
+    send(_cmd);
+  }
+  // What could take this device off the mesh is asked about first, and stays in the command
+  // line when the answer is no.
+  void send(const String& cmd) {
+    String ask, detail;
+    if (g_node && g_node->isSelf(_pub) && selfcli::question(cmd.c_str(), ask, detail)) confirm(ask, detail, [this, cmd] { go(cmd); });
+    else go(cmd);
+  }
+  void go(const String& cmd) {
+    if (!g_node) return;
+    if (!g_node->sendCli(_pub, cmd.c_str())) nav.toast("send failed");
     _cmd = "";
     dirty = true;
   }
+  // The log as rows of this screen: a repeater's reply (or a key, or help) is longer than one.
+  // What was typed last stays in sight with the beginning of its answer.
+  void wrap() {
+    _gen = g_node->cliGen;
+    _rows.clear();
+    Canvas& g = nav.ruler();
+    g.setFont(&fonts::Font2);
+    int asked = 0;
+    for (int i = 0; i < g_node->cliCount; i++) {
+      const char* l = g_node->cliLog[i];
+      if (l[0] == '>') asked = _rows.size();
+      char safe[InwNode::CLI_LEN];
+      sanitize(l + 2, safe, sizeof(safe));
+      uint16_t st[12]; uint8_t ln[12];
+      const int n = wrapText(g, safe, L::W - 32, st, ln, 12);
+      if (!n) _rows.push_back({(uint8_t)i, 0, 0});
+      for (int k = 0; k < n; k++) {
+        while (k && ln[k] && safe[st[k]] == ' ') { st[k]++; ln[k]--; }      // broken at a wide gap: the rest of it isn't the next row's
+        _rows.push_back({(uint8_t)i, (uint8_t)st[k], ln[k]});
+      }
+    }
+    _scroll = max(0, (int)_rows.size() - LINES - asked);
+  }
+  struct Row { uint8_t line, from, len; };
+  std::vector<Row> _rows;
   uint8_t _pub[32];
   String _cmd;
   uint32_t _gen = 0, _blink = 0;

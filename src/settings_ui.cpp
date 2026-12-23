@@ -1203,6 +1203,29 @@ static void systemMenu() {
   nav.push(m);
 }
 
+// What the keys do, and where the signs are that the keys don't show at a glance.
+static void keysHelp(std::vector<String>& out) {
+  for (const char* l : {
+         "turn, press  move, select      backspace  back",
+         "home: m c p t s  open an app      l  lock",
+         "orange (hold)  numbers and the small signs      caps  shift lock",
+         "orange q to p  1 2 3 4 5 6 7 8 9 0",
+         "orange a to l  * / + - = : ' \" @",
+         "orange z to m  _ $ ; ? ! , .",
+         "",
+         "# in a chat",
+         "press the wheel  emoji, and q for quick replies",
+         "turn  go back through it      press  reply, copy, details",
+         "hold space and turn  the cursor goes there",
+         "hold the wheel  paste",
+         "",
+         "# lists and the map",
+         "hold the wheel on a chat  mute, keep at the top, mark as read",
+         "map: turn  zoom      w a s d  move      n  next node      c  me",
+       }) out.push_back(l);
+}
+void app::openKeys() { nav.push(new TextPageView("Keys", keysHelp, 60000)); }
+
 static void aboutPage() {
   nav.push(new TextPageView("About", [](std::vector<String>& out) {
     out.push_back("Squatch Mesh firmware " FW_VERSION);
@@ -1212,10 +1235,7 @@ static void aboutPage() {
     out.push_back("ideas from    Wadamesh (layouts, map, tools)");
     out.push_back("");
     out.push_back("# keys");
-    out.push_back("turn / press  move / select     backspace  back");
-    out.push_back("home: m c p t s   jump to an app   l  lock");
-    out.push_back("orange (hold) numbers + symbols   caps  shift lock");
-    out.push_back("map: turn zoom, wasd pan, n next node, c me");
+    keysHelp(out);
   }, 60000));
 }
 

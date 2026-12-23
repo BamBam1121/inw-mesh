@@ -149,9 +149,10 @@ public:
   uint8_t  pktHead = 0, pktCount = 0;
   uint32_t pktGen = 0;
 
-  // CLI replies from a remote repeater/room, newest last.
+  // The console: what was typed ("> ...") and the replies ("  ..."), newest last (selfcli.cpp).
   static constexpr uint8_t CLI_LINES = 40;
-  char     cliLog[CLI_LINES][72];
+  static constexpr size_t CLI_LEN = 172;   // a whole reply is 160 at most: the console wraps it
+  char     cliLog[CLI_LINES][CLI_LEN];
   uint8_t  cliCount = 0;
   uint32_t cliGen = 0;
   void cliAppend(const char* prefix, const char* text);

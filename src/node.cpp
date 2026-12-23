@@ -485,70 +485,6 @@ void InwNode::setAgcResetSecs(uint16_t s) {
   if (p.begin("inw-fx", false)) { p.putUChar("agc", (uint8_t)(s_agcSecs / 4)); p.end(); }
 }
 
-// The commands a repeater takes over the air, for this device: the ones that mean
-// something on it. Same words and answers as MeshCore's.
-void InwNode::selfCli(const char* line) {
-  char cmd[72];
-  while (*line == ' ') line++;
-  strlcpy(cmd, line, sizeof(cmd));
-  for (int n = strlen(cmd); n && cmd[n - 1] == ' '; ) cmd[--n] = 0;
-  cliAppend("> ", cmd);
-  NodePrefs& p = prefs();
-  char out[200] = "OK";
-  auto is = [&](const char* s) { return !strcasecmp(cmd, s); };
-  auto arg = [&](const char* s) -> const char* {            // what follows "set name ", or null
-    const size_t n = strlen(s);
-    return !strncasecmp(cmd, s, n) && cmd[n] == ' ' && cmd[n + 1] ? cmd + n + 1 : nullptr;
-  };
-  const char* v;
-  if (is("ver")) snprintf(out, sizeof(out), "Squatch Mesh " FW_VERSION "\nMeshCore " FIRMWARE_VERSION);
-  else if (is("clock")) {
-    const time_t t = getRTCClock()->getCurrentTime();
-    struct tm tm;
-    gmtime_r(&t, &tm);
-    snprintf(out, sizeof(out), "%02d:%02d - %d/%d/%d UTC", tm.tm_hour, tm.tm_min, tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900);
-  }
-  else if (is("advert")) strlcpy(out, advertFlood() ? "OK - Advert sent" : "ERR: not sent", sizeof(out));
-  else if (is("advert.zerohop")) strlcpy(out, advertZeroHop() ? "OK - zerohop advert sent" : "ERR: not sent", sizeof(out));
-  else if (is("get name")) snprintf(out, sizeof(out), "%s", p.node_name);
-  else if (is("get radio")) snprintf(out, sizeof(out), "%.4f,%.2f,%u,%u", (double)p.freq, (double)p.bw, p.sf, p.cr);
-  else if (is("get freq")) snprintf(out, sizeof(out), "%.4f", (double)p.freq);
-  else if (is("get tx")) snprintf(out, sizeof(out), "%d", p.tx_power_dbm);
-  else if (is("get af")) snprintf(out, sizeof(out), "%.2f", (double)p.airtime_factor);
-  else if (is("get agc.reset.interval")) snprintf(out, sizeof(out), "%u", agcResetSecs());
-  else if (is("get public.key")) mesh::Utils::toHex(out, self_id.pub_key, PUB_KEY_SIZE);
-  else if ((v = arg("set name"))) {
-    if (strpbrk(v, "[]\\:,?*")) strlcpy(out, "ERR: bad chars", sizeof(out));
-    else { strlcpy(p.node_name, v, sizeof(p.node_name)); savePrefsNow(); }
-  }
-  else if ((v = arg("set tx"))) {
-    char* end;
-    const long n = strtol(v, &end, 10);
-    if (*end || n < -9 || n > 22) strlcpy(out, "ERR: -9 to 22", sizeof(out));
-    else { p.tx_power_dbm = (int8_t)n; applyRadio(); savePrefsNow(); }
-  }
-  else if ((v = arg("set radio"))) {
-    float f = 0, bw = 0; int sf = 0, cr = 0;
-    if (sscanf(v, "%f,%f,%d,%d", &f, &bw, &sf, &cr) != 4 || !(f >= 150 && f <= 960) || !(bw >= 7 && bw <= 500) || sf < 5 || sf > 12 || cr < 5 || cr > 8)
-      strlcpy(out, "ERR: freq,bw,sf,cr", sizeof(out));
-    else { p.freq = f; p.bw = bw; p.sf = (uint8_t)sf; p.cr = (uint8_t)cr; applyRadio(); savePrefsNow(); }
-  }
-  else if ((v = arg("set agc.reset.interval"))) {
-    char* end;
-    const long n = strtol(v, &end, 10);
-    if (*end || n < 0 || n > 1020) strlcpy(out, "ERR: 0 (off) to 1020 seconds", sizeof(out));
-    else { setAgcResetSecs((uint16_t)n); snprintf(out, sizeof(out), "OK - interval rounded to %u", agcResetSecs()); }
-  }
-  else if (is("stats-radio")) snprintf(out, sizeof(out), "last rssi %.0f, snr %.1f\nnoise floor %d", (double)lastRssi(), (double)lastSnr(), (int)radio_driver.getNoiseFloor());
-  else if (is("stats-packets")) snprintf(out, sizeof(out), "received %lu, sent %lu\nreceive errors %lu", (unsigned long)radio_driver.getPacketsRecv(),
-                                         (unsigned long)radio_driver.getPacketsSent(), (unsigned long)radio_driver.getPacketsRecvErrors());
-  else if (is("stats-core")) snprintf(out, sizeof(out), "up %lu min, memory free %u kB", (unsigned long)(millis() / 60000), (unsigned)(ESP.getFreeHeap() / 1024));
-  else if (is("reboot")) { app::reboot(); return; }
-  else if (is("help")) strlcpy(out, "ver  clock  advert  advert.zerohop  reboot\nget/set  name  radio  tx  agc.reset.interval\nget  freq  af  public.key\nstats-core  stats-radio  stats-packets", sizeof(out));
-  else strlcpy(out, "Unknown command (help lists them)", sizeof(out));
-  cliAppend("  ", out);
-}
-
 bool InwNode::sendCli(const uint8_t* pub, const char* cmd) {
   if (isSelf(pub)) { selfCli(cmd); return true; }
   ContactInfo* c = contact(pub);
@@ -558,26 +494,6 @@ bool InwNode::sendCli(const uint8_t* pub, const char* cmd) {
   if (sendCommandData(*c, ts, 0, cmd, est) == MSG_SEND_FAILED) return false;
   cliAppend("> ", cmd);
   return true;
-}
-
-void InwNode::cliAppend(const char* prefix, const char* text) {
-  // One entry per line of the reply, wrapped to the panel.
-  const char* p = text;
-  bool first = true;
-  while (*p || first) {
-    const char* nl = strchr(p, '\n');
-    size_t n = nl ? (size_t)(nl - p) : strlen(p);
-    do {
-      const size_t take = min<size_t>(n, 64);
-      if (cliCount == CLI_LINES) { memmove(cliLog[0], cliLog[1], sizeof(cliLog[0]) * (CLI_LINES - 1)); cliCount--; }
-      snprintf(cliLog[cliCount++], sizeof(cliLog[0]), "%s%.*s", first ? prefix : "  ", (int)take, p);
-      first = false;
-      p += take; n -= take;
-    } while (n);
-    if (!nl) break;
-    p = nl + 1;
-  }
-  cliGen++;
 }
 
 // CayenneLPP: enough of it to read what repeaters and sensors actually send.

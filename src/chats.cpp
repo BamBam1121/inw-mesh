@@ -4,6 +4,7 @@
 #include "node.h"
 #include "history.h"
 #include "regions.h"
+#include "regional.h"
 #include "archive.h"
 void openChannelRegionScope(const uint8_t* secret16);   // settings_ui.cpp
 #include "notify.h"
@@ -107,16 +108,40 @@ static void setPinned(const ConvKey& k, bool on) {
   p.end();
 }
 
+// What was half written in a chat when it was left: there again when it is opened, and
+// marked in the list. In memory only.
+struct Draft { ConvKey k; String text; };
+static std::vector<Draft> s_drafts;
+static const char* draftOf(const ConvKey& k) {
+  for (const Draft& d : s_drafts) if (d.k == k) return d.text.c_str();
+  return "";
+}
+static void keepDraft(const ConvKey& k, const String& text) {
+  for (size_t i = 0; i < s_drafts.size(); i++) {
+    if (!(s_drafts[i].k == k)) continue;
+    if (text.length()) s_drafts[i].text = text; else s_drafts.erase(s_drafts.begin() + i);
+    return;
+  }
+  if (!text.length()) return;
+  if (s_drafts.size() >= 24) s_drafts.erase(s_drafts.begin());
+  s_drafts.push_back({k, text});
+}
+
+// The day a message falls on here, counted in days; -1: its time isn't known.
+static int32_t dayOf(uint32_t ts) { return ts && app::timeValid() ? (int32_t)(((int64_t)ts + regional::offsetMin(ts) * 60) / 86400) : -1; }
+
 // ---- thread ---------------------------------------------------------------------------------
 class ThreadView : public View {
+  static constexpr uint16_t MAX_IDS = 200;
 public:
   explicit ThreadView(const ConvKey& k) : _key(k) {
     g_openConv = k;
     // Where "new" starts. Captured before marking read, and kept while the
     // thread stays open, so the line doesn't vanish the moment you look.
     if (history.unread(k)) _newAfter = history.readMark(k);
-    history.markRead(k);
-    refresh();
+    _compose = draftOf(k);
+    refresh();                             // marks it read
+    openAtNew();
     // A room server only talks to logged-in clients; try the guest login once.
     ContactInfo* c = contact();
     if (c && c->type == ADV_TYPE_ROOM && g_node->loginState(c->id.pub_key) == 0)
@@ -129,14 +154,21 @@ public:
     return (_key.type == CONV_CONTACT && g_node) ? g_node->contactByPrefix(_key.id, 6) : nullptr;
   }
 
-  void resume() override { g_openConv = _key; refresh(); dirty = true; }
+  void resume() override { g_openConv = _key; if (_compose != draftOf(_key)) { _compose = draftOf(_key); _cur = -1; } refresh(); dirty = true; }
 
   void refresh() {
+    // The picked message, and the one the page opened at, by what they are and not by
+    // where: with 200 of them each new one pushes the oldest out and all the others up.
+    const uint32_t sel = _sel >= 0 && _sel < _n ? _ids[_sel] : 0, foot = held() ? _ids[_held] : 0;
     _n = history.collect(_key, _ids, MAX_IDS);
     _gen = history.gen;
-    if (_sel >= _n) _sel = _n - 1;
+    auto find = [&](uint32_t id) { int i = _n - 1; while (i > 0 && _ids[i] > id) i--; return i; };
+    if (_sel >= 0) _sel = find(sel);
+    if (_held >= 0) _held = find(foot);
+    _today = dayOf(app::now());
     history.markRead(_key);
     _gen = history.gen;
+    memset(_h, 0, sizeof(_h));
     noticeChanges();
   }
 
@@ -147,15 +179,22 @@ public:
       char title[40], sub[40];
       headText(title, sub);
       if (strcmp(title, _title) || strcmp(sub, _sub)) dirty = true;
+      if (dayOf(app::now()) != _today) { refresh(); dirty = true; }        // midnight, or the clock was just set
     }
   }
 
-  void setCompose(const String& s) { _compose = s; _cur = -1; _spaceAt = -1; _sel = -1; dirty = true; }
+  void setCompose(const String& s) { _compose = s; keep(); _cur = -1; _spaceAt = -1; toNewest(); }
+  // A name or a quote put before what is typed already.
+  void putBefore(const String& s) {
+    if ((int)(_compose.length() + s.length()) > maxLen()) { nav.toast("no room for it with what you typed"); return; }
+    setCompose(s + _compose);
+  }
   // Text put in where the cursor is (an emoji from the picker).
   void insertAtCursor(const String& s) {
     if ((int)(_compose.length() + s.length()) > maxLen() + 4) return;
     const int at = cursorAt();
     _compose = _compose.substring(0, at) + s + _compose.substring(at);
+    keep();
     if (_cur >= 0) _cur = at + s.length();
     _spaceAt = -1; _sel = -1; dirty = true;
   }
@@ -169,6 +208,7 @@ public:
     const int at = cursorAt();
     if (_cur < 0) _compose += c;                      // at the end, as it always was
     else { _compose = _compose.substring(0, at) + c + _compose.substring(at); _cur = at + 1; }
+    keep();
     _spaceAt = c == ' ' ? at : -1;                    // a space a hold-and-turn may take back
     caretOn();
     _sel = -1;
@@ -184,6 +224,7 @@ public:
     if (at == 0) return true;                        // nothing before it: the draft stays
     const int n = prevChar(at);
     _compose.remove(n, at - n);
+    keep();
     if (_cur >= 0) _cur = n;
     _spaceAt = -1;
     caretOn();
@@ -193,8 +234,10 @@ public:
 
   void rotate(int d) override {
     if (!_n) return;
-    // Up (negative) walks back through history, down returns to composing.
-    int s = _sel < 0 ? _n : _sel;
+    // Up (negative) walks back through history, down returns to composing. From where the
+    // page is: the message at its bottom edge, whole if it was cut off there.
+    int s = _sel >= 0 ? _sel : held() ? _held - (_px > 0 && d > 0) : _n;
+    _held = -1; _px = 0;                   // from here on it goes message by message
     s += d;
     if (s >= _n) _sel = -1;
     else _sel = max(0, s);
@@ -206,6 +249,7 @@ public:
     if (!_compose.length() || !steps) return false;
     if (firstOfHold && _spaceAt >= 0 && _spaceAt < (int)_compose.length() && _compose[_spaceAt] == ' ') {
       _compose.remove(_spaceAt, 1);                    // the space that started the hold
+      keep();
       if (_cur > _spaceAt) _cur--;
     }
     _spaceAt = -1;
@@ -225,6 +269,7 @@ public:
   }
 #endif
 
+  void toNewest() { _sel = -1; _held = -1; _px = 0; dirty = true; }
   void press() override {
     if (_sel >= 0 && _sel < _n) { openMessageActions(this, _ids[_sel]); return; }
     openEmojiPicker(this);
@@ -245,29 +290,34 @@ public:
   }
 
   void send() {
-    if (!_compose.length() || !g_node) return;
+    if (!_compose.length() || !sendText(_compose)) return;
+    _compose = ""; _cur = -1;
+    keep();
+  }
+  // Something ready made goes out as it is: what is half typed stays.
+  bool sendText(const String& say) {
+    if (!g_node) return false;
     char text[168];
-    strlcpy(text, _compose.c_str(), sizeof(text));
+    strlcpy(text, say.c_str(), sizeof(text));
     if (_key.type == CONV_CHANNEL) {
       const int idx = g_node->findChannelBySecret(_key.id);
-      if (idx < 0) { nav.toast("channel no longer exists"); return; }
+      if (idx < 0) { nav.toast("channel no longer exists"); return false; }
       const uint32_t id = history.add(_key, HF_OUT, ST_SENDING, g_node->name(), text, app::now());
       g_node->sendChannel(idx, text, id);
     } else {
       ContactInfo* c = contact();
-      if (!c) { nav.toast("contact no longer exists"); return; }
+      if (!c) { nav.toast("contact no longer exists"); return false; }
       uint8_t pub[32];
       memcpy(pub, c->id.pub_key, 32);
       const uint32_t id = history.add(_key, HF_OUT | (c->type == ADV_TYPE_ROOM ? HF_ROOM : 0), ST_SENDING,
                                       g_node->name(), text, app::now());
       g_node->sendDM(pub, text, id);
     }
-    _compose = "";
-    _sel = -1;
+    toNewest();
     flow::wave();
     fx::burst(L::W - 40, L::H - 14);                  // off it goes, in the theme's style
     refresh();
-    dirty = true;
+    return true;
   }
 
   void resend(uint32_t id) {
@@ -292,7 +342,7 @@ public:
       memcpy(pub, c->id.pub_key, 32);
       g_node->sendDM(pub, text, id);
     }
-    _sel = -1;
+    toNewest();
     refresh();
   }
 
@@ -303,7 +353,8 @@ public:
     _shift = Shift();
     if (_revealId && _revealTo <= 0 && revealStep() < 0) _revealId = 0;      // clear by now, and out of sight
     const bool clears = _revealId && _revealTo > 0;
-    if (_sel != _drawnSel) {
+    int foot;
+    if (_sel != _drawnSel || pageAt(foot) != _drawnAt || foot != _drawnFoot) {
       if (clears) { dirty = true; return 0; }
       return moved(y);
     }
@@ -354,42 +405,40 @@ private:
     }
   }
 
-  int heightOf(Canvas& g, const HistMsg& m) { return ui_settings.compactChat ? drawCompact(g, m, 0, false, true) : drawBubble(g, m, 0, false, true); }
-  // Where the lowest message shown ends: at the box, unless it is taller than the view.
-  int anchorY(Canvas& g, int anchor, int bottom) {
+  // The lowest message shown, and where it ends: at the box, unless it is taller than the view.
+  int pageAt(int& foot) {
+    const int bottom = composeTop(), anchor = _sel >= 0 ? _sel : held() ? _held : _n - 1;
+    foot = bottom - 2;
+    if (_sel < 0 && held()) { foot += _px; return anchor; }
     // With bigger chat text one message can be taller than the view: show it from its
     // first line rather than cut off at the top.
     if (anchor >= 0 && anchor < _n && chatSize()) {
-      if (HistMsg* am = history.find(_ids[anchor])) {
-        const int ah = heightOf(g, *am);
-        if (ah > bottom - TOP - 4) return TOP + 2 + ah;
-      }
+      const int all = heightOf(anchor), ah = all - 4 - over(anchor);
+      if (ah > bottom - TOP - 4) foot = TOP + 2 + ah;
     }
-    return bottom - 2;
+    return anchor;
   }
-  // The line above the first message that was unread when the thread opened.
-  bool newAbove(int i) const { return _newAfter != NO_DIVIDER && _ids[i] > _newAfter && (i == 0 || _ids[i - 1] <= _newAfter); }
+  // The first message that was unread when the thread opened: there is a line above it.
+  bool newFrom(int i) const { return _newAfter != NO_DIVIDER && _ids[i] > _newAfter && (i == 0 || _ids[i - 1] <= _newAfter); }
 
   // The wheel went to another message: that one is now the lowest, so the messages are where
   // they were but for some rows up or down. Those are moved, and drawn are only the ones that
   // came into view, the two whose outline changed, and the box with its "3 newer".
   int moved(int (&y)[4]) {
-    Canvas& g = nav.ruler();
     const int bottom = composeTop();
-    const int was = _drawnSel >= 0 && _drawnSel < _n ? _drawnSel : _n - 1, now = _sel >= 0 ? _sel : _n - 1;
+    int nowY;
+    const int was = _drawnAt, now = pageAt(nowY), wasY = _drawnFoot;
     const bool box = _box || was != now || (_drawnSel < 0) != (_sel < 0);
-    _drawnSel = _sel; _box = false;
+    _drawnSel = _sel; _drawnAt = now; _drawnFoot = nowY; _box = false;
     int apart = 0, wasH = 0, nowH = 0;                  // from the foot of the one to the foot of the other
     for (int i = max(was, now); i >= min(was, now); i--) {
-      HistMsg* m = history.find(_ids[i]);
-      const int h = m ? heightOf(g, *m) : 0;
+      const int all = heightOf(i), h = all ? all - 4 - over(i) : 0;
       if (i == was) wasH = h;
       if (i == now) nowH = h;
       if (i == min(was, now)) break;
-      if (m) apart += h + 4 + (newAbove(i) ? NEW_H : 0);
+      apart += all;
       if (apart > bottom - TOP) { apart = 10000; break; }
     }
-    const int nowY = anchorY(g, now, bottom), wasY = anchorY(g, was, bottom);
     const int wasGoes = now <= was ? nowY + apart : nowY - apart;      // the foot of the one that was lowest
     const int dy = wasGoes - wasY, foot = box ? L::H : bottom;
     if (abs(dy) >= bottom - TOP) { y[0] = TOP; y[1] = foot; return 1; }
@@ -412,31 +461,69 @@ private:
       g.setTextColor(t.dim, t.bg);
       g.drawString(_key.type == CONV_CHANNEL ? "no messages yet - say something" : "no messages yet", 14, top + 10);
     }
-    // Bottom-up: the anchor is the selected message, or the newest.
-    const int anchor = _sel >= 0 ? _sel : _n - 1;
-    int y = anchorY(g, anchor, bottom);
+    // Bottom-up: the anchor is the selected message, the foot of the page it opened at, or the newest.
+    int y;
+    const int anchor = pageAt(y);
+    if (_lo <= 0) { _drawnAt = anchor; _drawnFoot = y; }
     _posN = 0;
     if (_revealId) _revealWas = revealStep();
     // If a selection is scrolled up, keep a little of the next message visible.
     for (int i = anchor; i >= 0 && y > top; i--) {
       HistMsg* m = history.find(_ids[i]);
       if (!m) continue;
+      heightOf(i);                                     // and with it what stands over it
       y -= ui_settings.compactChat ? drawCompact(g, *m, y, i == _sel) : drawBubble(g, *m, y, i == _sel);
       y -= 4;
-      if (newAbove(i)) y -= drawNewDivider(g, y);
+      if (_mark[i] & NEW) y -= drawNewDivider(g, y);
+      if (_mark[i] & DAY) { y -= DAY_H; if (y < _hi && y + DAY_H > _lo) drawDay(g, m->ts, y); }
     }
     }
   }
 
   static constexpr uint32_t NO_DIVIDER = 0xFFFFFFFF;
-  static constexpr int NEW_H = 16;
   uint32_t _newAfter = NO_DIVIDER;
   // What the last picture has (slideRows), and the rows of the screen being drawn.
-  int _drawnSel = -1, _lo = 0, _hi = L::H;
+  int _drawnSel = -1, _drawnAt = -1, _drawnFoot = 0, _lo = 0, _hi = L::H;
   bool _box = false;                                   // the box you type in has changed
   Shift _shift;
   char _title[40] = "", _sub[40] = "";
   uint32_t _headAt = 0;
+
+  void keep() { keepDraft(_key, _compose); }
+  // Opened with more unread than the page holds: it starts at the first of them, under the
+  // "NEW" line, and "3 newer" leads on. With room for all it is on the newest, as ever.
+  // `_held`: the message at the foot of that page, `_px` how much of it is still under the edge.
+  int _held = -1, _px = 0;
+  bool held() const { return _held >= 0 && _held < _n; }
+  void openAtNew() {
+    int f = _newAfter == NO_DIVIDER ? _n : 0;
+    while (f < _n && _ids[f] <= _newAfter) f++;
+    const int viewH = composeTop() - 2 - TOP;
+    int at = f, h = 0;
+    while (at < _n && h < viewH) h += heightOf(at++);
+    if (h < viewH) return;
+    _held = at - 1; _px = h - viewH;
+    if (_held == _n - 1 && !_px) _held = -1;
+  }
+
+  // What stands over a message: the "NEW" line, and over that the day, where one begins.
+  enum : uint8_t { NEW = 1, DAY = 2 };
+  static constexpr int NEW_H = 16, DAY_H = 19;
+  uint8_t _mark[MAX_IDS] = {0};            // set with heightOf
+  int over(int i) const { return (_mark[i] & NEW ? NEW_H : 0) + (_mark[i] & DAY ? DAY_H : 0); }
+  int32_t _today = -1;
+
+  void drawDay(Canvas& g, uint32_t ts, int y) {
+    const Theme& t = nav.theme();
+    const int32_t ago = _today - dayOf(ts);
+    const char* say = ago == 0 ? "today" : ago == 1 ? "yesterday" : dateText(ts);
+    g.setFont(&fonts::Font2);
+    const int w = g.textWidth(say), x = (L::W - w) / 2;
+    g.setTextColor(t.dim, t.bg);
+    g.drawString(say, x, y + 1);
+    g.drawFastHLine(x - 34, y + 9, 26, t.line);
+    g.drawFastHLine(x + w + 8, y + 9, 26, t.line);
+  }
 
   int drawNewDivider(Canvas& g, int bottomY) {
     const Theme& t = nav.theme();
@@ -455,7 +542,25 @@ private:
     return h;
   }
 
-  // Returns the height used; draws with its bottom edge at `bottomY`.
+  // A message's height with the gap under it (and the day and the "NEW" line over it, if it
+  // has them), without drawing it: what the page and the wheel go by. Worked out once: the words
+  // of each are wrapped for it.
+  int heightOf(int i) {
+    if (i < 0 || i >= _n) return 0;
+    if (_h[i]) return _h[i];
+    HistMsg* m = history.find(_ids[i]);
+    if (!m) return 0;
+    Canvas& g = nav.ruler();
+    g.setFont(&fonts::Font2);
+    int h = (ui_settings.compactChat ? drawCompact(g, *m, 0, false, true) : drawBubble(g, *m, 0, false, true)) + 4;
+    HistMsg* before = i ? history.find(_ids[i - 1]) : nullptr;
+    const int32_t day = dayOf(m->ts);
+    _mark[i] = (newFrom(i) ? NEW : 0) | (day >= 0 && (!before || dayOf(before->ts) != day) ? DAY : 0);
+    return _h[i] = h + over(i);
+  }
+
+  // Returns the height used; draws with its bottom edge at `bottomY`. measureOnly:
+  // the height alone.
   int drawBubble(Canvas& g, const HistMsg& m, int bottomY, bool selected, bool measureOnly = false) {
     const Theme& t = nav.theme();
     const bool out = m.flags & HF_OUT;
@@ -686,10 +791,11 @@ private:
     y += 2;
     // Scrolled back: how many are under what is shown, beside the typing bar, which makes
     // room. It lay over the last message's words when it was in the page.
-    const bool behind = _sel >= 0 && _sel < _n - 1;
+    const int under = _n - 1 - (_sel >= 0 ? _sel : held() ? _held : _n - 1);
+    const bool behind = under > 0;
     if (behind) {
       char more[24];
-      snprintf(more, sizeof(more), "%d newer", _n - 1 - _sel);
+      snprintf(more, sizeof(more), "%d newer", under);
       g.setFont(&fonts::Font2);
       const int bw = g.textWidth(more) + 34, bx = L::W - 6 - bw, cy = y + h / 2;
       w = bx - 6 - x;
@@ -710,12 +816,12 @@ private:
       char nm[28];
       convName(_key, nm, sizeof(nm));
       snprintf(ph, sizeof(ph), "message %s", nm);
-      if (behind) {                                     // the way back to the newest, in one press
+      if (behind && _sel >= 0) {                        // the way back to the newest, in one press
         g.setFont(&fonts::Font2);
         g.drawString("press: actions", x + 12, smallY);
       } else drawUtf8(g, ph, x + 12, ty, w - 180);
       g.setFont(&fonts::Font2);
-      const char* hint = behind ? "backspace: newest" : _sel >= 0 ? "press: actions" : "press: emoji + replies";
+      const char* hint = _sel < 0 && held() ? "turn: read on" : behind ? "backspace: newest" : _sel >= 0 ? "press: actions" : "press: emoji + replies";
       g.drawString(hint, x + w - 12 - g.textWidth(hint), smallY);
       if (_sel < 0 && _caret) g.fillRect(x + 10, ty + 1, 2, caretH, t.green);
       return;
@@ -795,9 +901,9 @@ private:
   }
   int _cur = -1, _spaceAt = -1, _winStart = 0, _textX = 18;
 
-  static constexpr uint16_t MAX_IDS = 200;
   ConvKey _key;
   uint32_t _ids[MAX_IDS];
+  uint16_t _h[MAX_IDS] = {0};              // as heightOf worked them out; 0: not yet
   int _n = 0, _sel = -1;
   uint32_t _gen = 0, _blinkAt = 0;
   bool _caret = true;
@@ -906,14 +1012,14 @@ static void openQuickReplies(ThreadView* tv) {
   for (uint8_t i = 0; i < UiSettings::QUICK_MAX; i++) {
     if (!ui_settings.quick[i][0]) continue;
     String q = ui_settings.quick[i];
-    m->action(q, [tv, q] { nav.pop(); tv->setCompose(q); tv->send(); });
+    m->action(q, [tv, q] { nav.pop(); tv->sendText(q); });
   }
   m->action("share my position", [tv] {
     double la, lo;
     if (!app::myPosition(la, lo)) { nav.toast("no position yet"); return; }
     char b[48];
     snprintf(b, sizeof(b), "I'm at %.5f,%.5f", la, lo);
-    nav.pop(); tv->setCompose(b); tv->send();
+    nav.pop(); tv->sendText(b);
   });
   nav.push(m);
 }
@@ -963,7 +1069,7 @@ static void openMessageActions(ThreadView* tv, uint32_t id) {
   if (!out && sender.length()) {
     m->action("reply with @mention", [tv, sender] {
       nav.pop();
-      tv->setCompose("@[" + sender + "] " + tv->compose());
+      tv->putBefore("@[" + sender + "] ");
     });
     if (tv->key().type == CONV_CHANNEL && g_node) {
       m->action("message " + sender + " privately", [sender] {
@@ -978,7 +1084,11 @@ static void openMessageActions(ThreadView* tv, uint32_t id) {
     }
   }
   const String text = msg->text;
-  m->action("quote into reply", [tv, text] { nav.pop(); tv->setCompose("\"" + text.substring(0, 60) + "\" "); });
+  m->action("quote into reply", [tv, text] {
+    int n = min(60, (int)text.length());
+    while (n > 0 && n < (int)text.length() && ((uint8_t)text[n] & 0xC0) == 0x80) n--;      // not half an emoji
+    nav.pop(); tv->putBefore("\"" + text.substring(0, n) + "\" ");
+  });
   m->action("copy text", [text] { nav.pop(); clip::copy(text, "message"); });
   // Someone's public key in it (or a contact link from the app): add them from here.
   clip::FoundKey fk;
@@ -1087,6 +1197,7 @@ static void openChatMenu(const ConvKey& k) {
            [k] { setNotifyMode(k, (notifyMode(k) + 1) % NM_COUNT); });
   m->toggle("keep at the top", [k] { return pinned(k); }, [k] { setPinned(k, !pinned(k)); });
   if (history.unread(k)) m->action("mark as read", [k] { nav.pop(); history.markRead(k); nav.toast("marked as read"); });
+  if (history.totalUnread() > history.unread(k)) m->action("mark all as read", [] { nav.pop(); history.markAllRead(); nav.toast("all marked as read"); });
   ContactInfo* c = k.type == CONV_CONTACT && g_node ? g_node->contactByPrefix(k.id, 6) : nullptr;
   if (c) {
     uint8_t pub[32];
@@ -1112,7 +1223,7 @@ static void openChatMenu(const ConvKey& k) {
     nav.pop();
     confirm("Leave channel?", "you can re-join it with the same name or key", [k] {
       const int i = g_node ? g_node->findChannelBySecret(k.id) : -1;
-      if (i >= 0) { setPinned(k, false); g_node->removeChannel(i); nav.toast("left"); }
+      if (i >= 0) { setPinned(k, false); keepDraft(k, ""); g_node->removeChannel(i); nav.toast("left"); }
     });
   });
   nav.push(m);
@@ -1212,10 +1323,13 @@ public:
         g.drawString(tt, L::W - 12 - g.textWidth(tt), y + 4);
       }
       char pv[100];
-      sanitize(e.preview, pv, sizeof(pv) - 4);
-      richFit(g, pv, L::W - 110);
-      g.setTextColor(t.dim);
-      drawRich(g, pv, 52, y + 23);
+      const char* draft = draftOf(e.key);
+      const int in = *draft ? g.textWidth("draft: ") : 0;       // something half written there
+      if (in) { g.setTextColor(t.amber); g.drawString("draft: ", 52, y + 23); }
+      sanitize(in ? draft : e.preview, pv, sizeof(pv) - 4);
+      richFit(g, pv, L::W - 110 - in);
+      g.setTextColor(in ? t.txt : t.dim);
+      drawRich(g, pv, 52 + in, y + 23);
       const uint8_t nm_ = notifyMode(e.key);
       if (e.unread) {
         char b[8];

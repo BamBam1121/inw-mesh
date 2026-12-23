@@ -112,6 +112,7 @@ public:
   uint16_t totalUnread();
   bool     hasMention(const ConvKey& k);
   void markRead(const ConvKey& k);
+  void markAllRead();
   uint32_t readMark(const ConvKey& k);   // id of the newest message seen in k (0 = none)
   void clearConv(const ConvKey& k);
   void clearAll();
@@ -158,6 +159,7 @@ private:
   uint16_t rescue(bool force);
   void noteCleared(const ConvKey* k, uint32_t ts);
   uint16_t _rescued = 0;
+  bool readUpTo(const ConvKey& k, uint32_t id);   // false: it was already
   void saveReads();
   void loadReads();
   void loadRoutes();
