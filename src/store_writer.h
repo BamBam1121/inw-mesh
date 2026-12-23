@@ -187,7 +187,12 @@ static void inwWriteJob(InwJob& j) {
 static volatile bool inw_untidy = true;
 bool inwStoreTidied() { return !inw_untidy; }
 // One thing off the queue, if any may be done now. False: nothing to do.
+// The automatic backup copies the files while the radio goes on (dataio.cpp): what comes in
+// meanwhile waits in memory, so no file changes under the copy. Any flush ends it.
+static volatile bool inw_held = false;
+void inwStoreHold(bool on) { inw_held = on; if (!on && inw_task) xTaskNotifyGive(inw_task); }
 static bool inwStoreStep() {
+  if (inw_held) return false;
   static InwBlob blob;                  // one being written, copied out of the queue
   static uint32_t tidied = 0, tidyMs = 0;
   InwJob job = {};
@@ -409,6 +414,7 @@ void inwDropPath(const char* path) {
 // Everything queued is on flash when this returns true.
 void inwBeforeFlush();                  // src/history.cpp
 bool inwStoreFlush(uint32_t ms) {
+  if (inw_held) inwStoreHold(false);
   inwBeforeFlush();
   if (!inw_mx) return true;
   const uint32_t t0 = millis();

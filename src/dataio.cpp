@@ -401,6 +401,9 @@ void inwProgress(const char* what, uint32_t done, uint32_t total);   // main.cpp
 static const char* s_progress = nullptr;   // set while a backup runs: copies show a progress screen
 // The automatic backup runs with the screen off and gives way to any press (main.cpp).
 bool inwInputPending();
+bool inwCanSaveNow();
+void nodeLoop();
+void inwStoreHold(bool on);                 // store_writer.h
 static bool s_autoBackup = false, s_autoStopped = false;
 
 static size_t copyFileImpl(fs::FS& from, const char* src, fs::FS& to, const char* dst);
@@ -430,7 +433,13 @@ static size_t copyFileImpl(fs::FS& from, const char* src, fs::FS& to, const char
   int n;
   bool stopped = false;
   while ((n = in.read(buf, sizeof(buf))) > 0) {
-    if (s_autoBackup && (s_autoStopped || inwInputPending())) { stopped = s_autoStopped = true; break; }   // a press: let the screen wake
+    if (s_autoBackup) {
+      // The radio goes on: a copy is up to a minute, and a packet not fetched is written over by
+      // the next one. A press ends it, and so does whatever lit the screen.
+      static uint32_t served = 0;
+      if (millis() - served >= 15) { nodeLoop(); served = millis(); }
+      if (s_autoStopped || inwInputPending() || !inwCanSaveNow()) { stopped = s_autoStopped = true; break; }
+    }
     if (out.write(buf, n) != (size_t)n) { total = 0; failed = true; break; }
     total += n;
     if (s_progress && size) inwProgress(s_progress, total, size);
@@ -1362,8 +1371,10 @@ static bool mirrorStore(const char* src, fs::FS& to, const char* dst, size_t rec
 // Flash-side last-good copies, then the SD mirror. Each step names itself on the
 // progress screen.
 const char* sdBackupNow(bool force) {
-  inwStoreFlush(10000);              // copy what's on flash only once queued saves have landed
-  keepEssentials();
+  if (!s_autoBackup) {               // that one has seen to it, and the safety copy has its own task
+    inwStoreFlush(10000);            // copy what's on flash only once queued saves have landed
+    keepEssentials();
+  }
   s_copyFailed = false;
   s_progress = "backing up contacts";
   mirrorStore("/contacts3", SPIFFS, "/contacts3.bak", CONTACT_REC, force);
@@ -1467,17 +1478,20 @@ void sdBackupTick() {
                            : (!lastRun || millis() - lastRun >= EVERY * 1000UL);
   if (!due) return;
   if (lastRun && millis() - lastRun < 3600000UL) return;   // failed recently (no card): hourly at most
+  if (!inwStoreFlush(0)) { next = millis() + 5000; return; }     // something is being saved: not on top of that
   lastRun = millis();
   // No card: nothing to back up to. The flash-side copy of 2000 contacts took ~2 minutes and
   // held the pager the whole time, so a key press woke the keyboard light over a blank screen.
   if (!sdMount()) return;
-  s_autoBackup = true; s_autoStopped = false;
+  s_autoBackup = true;
+  inwStoreHold(true);
   const char* r = sdBackupNow(false);
-  s_autoBackup = false;
+  inwStoreHold(false);
   const bool stopped = s_autoStopped;
-  s_autoStopped = false;                       // or the next backup by hand says "stopped" too
-  if (stopped) { logs.add(LOG_INFO, "auto backup: stopped for a key press, tries again later"); return; }
-  logs.add(LOG_INFO, "auto backup: %s", r);
+  s_autoBackup = s_autoStopped = false;
+  if (stopped) { lastRun = 0; next = millis() + 15UL * 60UL * 1000UL; }
+  if (stopped) logs.add(LOG_INFO, "auto backup: the screen was wanted, tries again later");
+  else logs.add(LOG_INFO, "auto backup: %s", r);
 }
 
 // ---- export ----------------------------------------------------------------------
