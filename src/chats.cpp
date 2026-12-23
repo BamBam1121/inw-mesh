@@ -931,6 +931,8 @@ static void utf8Append(String& s, uint32_t cp) {
   s += b;
 }
 
+static void chatSigns(ThreadView* tv) { openSigns([tv](char c) { tv->insertAtCursor(String(c)); }); }
+
 class EmojiPickerView : public View {
 public:
   EmojiPickerView(ThreadView* tv) : _tv(tv) {
@@ -960,6 +962,7 @@ public:
   void key(char c) override {
     if (c == '\n') { press(); return; }
     if (c == 'q') { nav.pop(); openQuickReplies(_tv); return; }
+    if (c == 'e') { ThreadView* tv = _tv; nav.pop(); chatSigns(tv); return; }
     // w/s jump a row, a/d a column: faster than spinning through 272
     const int n = _order.size();
     if (c == 'w') _f = max(0, _f - COLS);
@@ -1014,6 +1017,7 @@ static void openQuickReplies(ThreadView* tv) {
     String q = ui_settings.quick[i];
     m->action(q, [tv, q] { nav.pop(); tv->sendText(q); });
   }
+  m->action("signs, like # < > ^", [tv] { nav.pop(); chatSigns(tv); });
   m->action("share my position", [tv] {
     double la, lo;
     if (!app::myPosition(la, lo)) { nav.toast("no position yet"); return; }
@@ -1168,7 +1172,7 @@ static void openEmojiPicker(ThreadView* t) { nav.push(new EmojiPickerView(t)); }
 
 void EmojiPickerView::draw(Canvas& g) {
   const Theme& t = nav.theme();
-  if (_lo < L::BODY_Y) drawHeader(g, "Emoji", "press insert  q quick replies  wasd move");
+  if (_lo < L::BODY_Y) drawHeader(g, "Emoji", "press insert  q quick replies  e signs  wasd move");
   if (_lo <= 0) { follow(); place(); }
   g.fillRoundRect(_dx + 1, _dy + 1, CELL - 2, CELL - 2, 6, t.focus);
   g.drawRoundRect(_dx + 1, _dy + 1, CELL - 2, CELL - 2, 6, t.green);

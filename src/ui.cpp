@@ -1358,7 +1358,69 @@ void MenuView::draw(Canvas& g) {
   drawScrollbar(g, _rows.size(), _scroll, visible, L::BODY_Y, L::H - L::BODY_Y);
 }
 
+// What is typed, large. Not Font4: it has a pound sign for "$" and a degree sign for "`",
+// so a password looked wrong that was right.
+static const auto& BIG = fonts::FreeSans12pt7b;
+
+// ---- SignsView --------------------------------------------------------------------------
+class SignsView : public View {
+public:
+  explicit SignsView(std::function<void(char)> put) : _put(put) {}
+  bool wantsAllKeys() override { return true; }
+  void rotate(int d) override { go(((s_at + d) % N + N) % N); }
+  void press() override { pick(SIGNS[s_at]); }
+  // w a s d move, as in the emoji. A sign or number the keyboard does have goes in as it is.
+  void key(char c) override {
+    if (c == '\n') press();
+    else if (c == 'w') { if (s_at >= COLS) go(s_at - COLS); }
+    else if (c == 's') { if (s_at + COLS < N) go(s_at + COLS); }
+    else if (c == 'a') go(max(0, s_at - 1));
+    else if (c == 'd') go(min(N - 1, s_at + 1));
+    else if (c > 0x20 && c < 0x7F && !isalpha((unsigned char)c)) pick(c);
+  }
+  // Another one lit: the row it is in, and the one it came from.
+  int slideRows(int (&y)[4]) override {
+    if (s_at == _drawn) return 0;
+    const int was = _drawn / COLS, now = s_at / COLS;
+    _drawn = s_at;
+    y[0] = TOP + min(was, now) * CH; y[1] = TOP + min(was, now) * CH + CH;
+    if (was == now) return 1;
+    y[2] = TOP + max(was, now) * CH; y[3] = TOP + max(was, now) * CH + CH;
+    return 2;
+  }
+  void drawRows(Canvas& g, int y0, int y1) override { _lo = y0; _hi = y1; draw(g); _lo = 0; _hi = L::H; }
+  void draw(Canvas& g) override {
+    const Theme& t = nav.theme();
+    if (_lo < L::BODY_Y) { drawHeader(g, "Signs", "press insert  wasd move"); _drawn = s_at; }
+    g.setFont(&BIG);
+    for (int i = 0; i < N; i++) {
+      const int x = X0 + i % COLS * CW, y = TOP + i / COLS * CH;
+      if (y >= _hi || y + CH <= _lo) continue;
+      const bool on = i == s_at;
+      g.fillRoundRect(x + 2, y + 2, CW - 4, CH - 4, 6, on ? t.green : t.panel);
+      const char s[2] = { SIGNS[i], 0 };
+      g.setTextColor(on ? inkOn(t.bg) : t.txt, on ? t.green : t.panel);
+      g.drawString(s, x + (CW - g.textWidth(s)) / 2, y + (CH - g.fontHeight()) / 2);
+    }
+    g.setFont(&fonts::Font2);
+  }
+private:
+  // The first two rows are on no key of the pager's (keyboard.h has the ones that are).
+  static constexpr const char* SIGNS = "#%&<>()^[]{}\\|~`=_+-*/!?$@:;'\",.";
+  static constexpr int N = 32, COLS = 8, CW = (L::W - 8) / COLS, CH = (L::H - L::BODY_Y - 8) / (N / COLS);
+  static constexpr int X0 = (L::W - COLS * CW) / 2, TOP = L::BODY_Y + 4;
+  void go(int to) { s_at = to; }
+  void pick(char c) { auto put = _put; nav.pop(); put(c); }
+  static int s_at;                               // where it was left: passwords repeat themselves
+  int _drawn = 0, _lo = 0, _hi = L::H;           // the one lit in the last picture; the rows of the screen being drawn
+  std::function<void(char)> _put;
+};
+int SignsView::s_at = 0;
+void openSigns(std::function<void(char)> put) { nav.push(new SignsView(put)); }
+
 // ---- PromptView -------------------------------------------------------------------------
+void PromptView::signs() { openSigns([this](char c) { key(c); }); }     // it lies on top of this one, so this is still there
+
 void PromptView::draw(Canvas& g) {
   const Theme& t = nav.theme();
   g.setFont(&fonts::Font2);
@@ -1371,7 +1433,7 @@ void PromptView::draw(Canvas& g) {
   const int fx = 10, fy = BOX_Y, fw = L::W - 20, fh = BOX_H;
   g.fillRoundRect(fx, fy, fw, fh, 6, t.panel);
   g.drawRoundRect(fx, fy, fw, fh, 6, t.green);
-  g.setFont(&fonts::Font4);
+  g.setFont(&BIG);
   // A secret is starred unless it's being shown, but the character just typed stays
   // readable for a moment, as on a phone, so a caps-lock slip shows up as it happens.
   const bool hidden = _secret && !_show;
@@ -1396,7 +1458,7 @@ void PromptView::draw(Canvas& g) {
   while (start < sp && width(start, sp) > room) start++;
   _winStart = start;
   g.setTextColor(t.white, t.panel);
-  { ClipIn clip(g, fx + 8, fy, room + 6, fh); g.drawString(safe + start, fx + 10, fy + 6); }
+  { ClipIn clip(g, fx + 8, fy, room + 6, fh); g.drawString(safe + start, fx + 10, fy + (fh - g.fontHeight()) / 2 + 1); }
   if (_caret) g.fillRect(fx + (_cur < 0 ? 12 : 9) + width(start, sp), fy + 8, _cur < 0 ? 3 : 2, 21, t.green);
   g.setFont(&fonts::Font2);
   char cnt[16];
@@ -1410,17 +1472,20 @@ void PromptView::draw(Canvas& g) {
     g.drawEllipse(ex, ey, 11, 6, ec);
     g.fillCircle(ex, ey, 3, ec);
     if (!_show) { g.drawLine(ex - 11, ey + 7, ex + 11, ey - 7, ec); g.drawLine(ex - 11, ey + 8, ex + 11, ey - 6, t.panel); }
-    g.drawString(_show ? "turn the wheel to hide" : "turn the wheel to show", 12, fy + fh + 6);
+    g.drawString(_show ? "wheel up hides it" : "wheel up shows it", 12, fy + fh + 6);
   } else if (_say.length()) {
     g.setTextColor(_fine ? t.green : t.amber, t.bg);
     drawUtf8(g, _say.c_str(), 12, fy + fh + 6, L::W - 40 - g.textWidth(cnt));
   }
   g.setTextColor(t.dim, t.bg);
+  g.drawString("wheel down: every sign, like # < > ^ %", 12, L::H - 60);
   if (clip::has()) g.drawString("hold the wheel to paste what you copied", 12, L::H - 40);
   g.drawString("enter saves  -  backspace on empty cancels  -  hold orange for 123", 12, L::H - 20);
 }
 
-void PromptView::rotate(int) {
+// Up shows a secret or hides it; down leads to the signs no key has.
+void PromptView::rotate(int d) {
+  if (d > 0) { signs(); return; }
   if (!_secret) return;
   _show = !_show;
   _box = true;

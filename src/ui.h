@@ -290,6 +290,10 @@ protected:
   char _rollNow[20] = "", _rollWas[20] = "";
 };
 
+// ---- signs --------------------------------------------------------------------------
+// Every sign a password can hold, to pick from: the keyboards lack some (< > ^ and more).
+void openSigns(std::function<void(char)> put);
+
 // ---- text prompt ------------------------------------------------------------------
 class PromptView : public View {
 public:
@@ -314,6 +318,7 @@ public:
   // it answers false the box stays open instead of losing what was typed.
   std::function<bool(const String&, String&)> live;
   void paste();                            // what was copied (clip.h)
+  void signs();
 private:
   void commit();
   void check();
