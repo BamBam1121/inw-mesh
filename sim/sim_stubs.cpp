@@ -283,6 +283,8 @@ bool sendLog(const char*, const String&) { return true; }
 SdState g_simSd = SD_MOUNTED;    // what is in the slot when there is no data folder (hw_fs.cpp)
 #include "fieldtools.h"
 void gpsPower(bool) {}
+#include "crashnote.h"
+namespace crashnote { void ending() {} }
 uint32_t g_shotAt = 0;
 bool sim::wifiOn = true;
 // Added since October (the simulator only draws screens; none of these do anything here).

@@ -6,6 +6,7 @@
 #include <math.h>
 #include "es8311_codec.h"
 #include "gamesound.h"
+#include "crashnote.h"
 
 // WAVE_CHIME: a music box / celesta (the note with its octave and twelfth over it).
 // WAVE_JINGLE: sleigh bells - a metal bell's out-of-tune overtones and a hiss, shaken
@@ -54,7 +55,7 @@ private:
   static void task(void* arg) {
     JinglePlayer* p = (JinglePlayer*)arg;
     // A game's sounds may have the speaker: they see that a tune wants it, fade and let go.
-    if (!gsnd::portTake(400)) { p->_fail = 3; p->_busy = false; vTaskDelete(nullptr); return; }
+    if (!gsnd::portTake(400)) { p->_fail = 3; p->_busy = false; crashnote::ending(); vTaskDelete(nullptr); return; }
     if (p->_amp) p->_amp(true);
     if (p->_codec->start()) {
       p->_codec->setVolumePercent(p->_vol);
@@ -73,6 +74,7 @@ private:
     if (p->_amp) p->_amp(false);
     gsnd::portGive();
     p->_busy = false;
+    crashnote::ending();
     vTaskDelete(nullptr);
   }
 

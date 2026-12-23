@@ -18,6 +18,7 @@
 #include "backlight.h"
 #include "es8311_codec.h"
 #include "audio_jingle.h"
+#include "crashnote.h"
 #ifndef INW_SIM
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -587,6 +588,7 @@ void task(void* arg) {
 #endif
   leave(*m);
   free(m);
+  crashnote::ending();
   vTaskDelete(nullptr);
 }
 #endif

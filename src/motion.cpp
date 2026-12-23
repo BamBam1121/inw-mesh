@@ -9,6 +9,7 @@
 #include <BoschFirmware.h>
 #include "board_pins.h"
 #include "logstore.h"
+#include "crashnote.h"
 #include "power.h"
 #include "cpu_sleep.h"
 
@@ -232,6 +233,7 @@ void loadTask(void*) {
   loadedOk = imu.begin(Wire, loadAddr);
   Wire.setClock(busClk);
   loadOver = true;
+  crashnote::ending();
   xSemaphoreGive(loadGone);
   vTaskDelete(nullptr);
 }

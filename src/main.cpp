@@ -1083,10 +1083,14 @@ static void usbCommands() {
         Serial.printf("  task %s core %u%s pc 0x%08lx cause %lu vaddr 0x%08lx at %lu s:", c->task, c->core, c->inInterrupt ? " (interrupt)" : "",
                       (unsigned long)c->pc, (unsigned long)c->cause, (unsigned long)c->vaddr, (unsigned long)c->atS);
         for (int i = 0; i < c->calls; i++) Serial.printf(" 0x%08lx", (unsigned long)c->call[i]);
-        Serial.println();
+        char st[80];
+        c->stacks(st, sizeof(st));
+        Serial.printf("%s\n", st);
       }
       continue;
     }
+    // "stacks": how near each of the system's own tasks has come to the end of its stack.
+    if (!strcmp(line, "stacks")) { crashnote::printStacks(); continue; }
     // Radio repair tests: knock the chip out of its settings the way it was found
     // (2026-11-19: standby, packet type 16, MeshCore idle and unable to start receive)
     // and watch radioDeafWatch() put it right. "radio setup" sets it up again at once.
@@ -1876,6 +1880,7 @@ static void bootAnimTask(void*) {
     spr.deleteSprite();
   }
   xSemaphoreGive(s_animDone);
+  crashnote::ending();
   vTaskDelete(nullptr);
 }
 
@@ -2680,6 +2685,7 @@ void loop() {
   gpsTick();
   lap(1);
   wifi::tick();
+  crashnote::watch();
   { static bool w = false; if (wifi::connected() != w) { w = wifi::connected(); nav.statusChanged(); } }
   {
     static int8_t lv = 0;

@@ -322,9 +322,10 @@ void begin() {
   free(s);
   j += ",\"log\":\"";
   if (noted) {
-    char b[96];
-    snprintf(b, sizeof(b), "[%s, core %u%s, %lu s after start]\n", note->reason, note->core,
-             note->inInterrupt ? ", in an interrupt" : "", (unsigned long)note->atS);
+    char b[176], stacks[80];
+    note->stacks(stacks, sizeof(stacks));
+    snprintf(b, sizeof(b), "[%s, core %u%s, %lu s after start%s]\n", note->reason, note->core,
+             note->inInterrupt ? ", in an interrupt" : "", (unsigned long)note->atS, stacks);
     jsonEscape(j, String(b));
   }
   jsonEscape(j, s_prev.length() ? s_prev : String("(the log didn't survive: the power was cut)"));
@@ -360,6 +361,7 @@ static void postTask(void*) {
   const uint8_t r = post(s_bgBody, s_bgUrl) ? 2 : 3;
   __sync_synchronize();
   s_bg = r;
+  crashnote::ending();
   vTaskDelete(nullptr);
 }
 // The next waiting report, start to finish: 2 sent (and removed), 3 not sent, 4 there
@@ -390,6 +392,7 @@ static void sendNextTask(void*) {
   const uint8_t r = sendNext();              // everything it holds is let go in there: a deleted task runs no destructors
   __sync_synchronize();
   s_bg = r;
+  crashnote::ending();
   vTaskDelete(nullptr);
 }
 

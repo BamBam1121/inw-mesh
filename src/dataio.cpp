@@ -22,6 +22,7 @@ extern "C" {
 #include "app.h"
 #include "node.h"
 #include "settings.h"
+#include "crashnote.h"
 #include "logstore.h"
 #include "store_reader.h"
 
@@ -841,6 +842,7 @@ static void keepTask(void*) {
   if (s_mirrorCheck == 1) s_mirrorCheck = ui_settings.mirrorSame() ? 0 : 2;
   if (millis() - t0 > 1000) Serial.printf("[keep] safety copy took %lums (background)\n", (unsigned long)(millis() - t0));
   s_keepRunning = false;
+  crashnote::ending();
   vTaskDelete(nullptr);
 }
 void keepEssentialsSoon() { s_keepDue = true; }
