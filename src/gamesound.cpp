@@ -524,7 +524,7 @@ bool take(Mixer& m) {
   }
   // However the pieces get there: start() leaves the codec muted and at nothing. Set only on the
   // fallback, every game on a real pager played into silence (the simulator takes the fallback).
-  codec.setVolumePercent(100); codec.setMute(false);
+  codec.setVolumePercent(60); codec.setMute(false);   // 60 = no boost: the volume setting is in the samples
   startQueue(m, millis());
   if (s_direct) { m.played = position(0); m.head = m.played + AHEAD; }
   m.idleAt = millis();
