@@ -41,6 +41,7 @@ void powerDown(Canvas& frame);
 // composed), drawn to the panel. Nav calls this for every push and pop.
 enum class Trans : uint8_t { None, Forward, Back, Unlock, Lock, Wake, Sleep };
 void transition(Trans kind, Canvas& from, Canvas& to);
+uint32_t played();                   // ms spent in these so far: meant to take long, so not "slow"
 // The same, stopped atMs in and drawn into dst instead of the panel (USB checks).
 // stepMs: the test clock's tick per frame (16 by default); the frame shown is the last at or before atMs.
 void transitionFrame(Trans kind, Canvas& from, Canvas& to, lgfx::LovyanGFX& dst, uint32_t atMs, uint32_t stepMs = 16);

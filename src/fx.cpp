@@ -648,9 +648,15 @@ void playTo(uint8_t kind, Canvas& frame, uint16_t ms) {
   }
   if (!stopped()) { if (kind == 0) pushFull(frame); else P()->fillScreen(TFT_BLACK); }
 }
+uint32_t s_played = 0;
+int s_playing = 0;                       // one inside another (a transition that is the wake) counts once
+struct Playing { uint32_t t0 = millis(); Playing() { s_playing++; } ~Playing() { if (!--s_playing) s_played += millis() - t0; } };
 }  // namespace
 
+uint32_t played() { return s_played; }
+
 void transition(Trans kind, Canvas& from, Canvas& to) {
+  Playing timedAll;
   if (kind == Trans::None) { to.pushSprite(P(), 0, 0); return; }
 #if INW_DEV
   // How long it really took and in how many frames, to compare with the pager.
@@ -690,8 +696,8 @@ uint32_t framesDrawn() { return s_frames; }
 // than the others' wake and sleep.
 static uint16_t wakeMs()  { return T().scene == SCENE_HALLOWEEN ? 520 : T().scene == SCENE_SQUATCHMAS ? 640 : 320; }
 static uint16_t sleepMs() { return T().scene == SCENE_HALLOWEEN ? 440 : T().scene == SCENE_SQUATCHMAS ? 520 : 280; }
-void screenOn(Canvas& frame)  { if (!themeWake(frame)) playTo(0, frame, wakeMs()); }
-void screenOff(Canvas& frame) { if (!themeSleep(frame)) playTo(1, frame, sleepMs()); }
+void screenOn(Canvas& frame)  { Playing p; if (!themeWake(frame)) playTo(0, frame, wakeMs()); }
+void screenOff(Canvas& frame) { Playing p; if (!themeSleep(frame)) playTo(1, frame, sleepMs()); }
 void powerDown(Canvas& frame) { playTo(2, frame, 1150); }
 
 }  // namespace fx

@@ -2837,15 +2837,26 @@ void loop() {
   archive::tick(dimmer.asleep());      // messages leaving history go to the SD card in the dark
   history.tidyTick(dimmer.asleep());
   lap(7);
-  const uint32_t total = millis() - tLoop;
+  // An animation of the whole screen is meant to take its time: left in, waking and unlocking
+  // took the one line a minute and what was really slow went unseen.
+  static uint32_t playedBefore = 0;
+  const uint32_t played = fx::played() - playedBefore;
+  playedBefore += played;
+  const uint32_t took = millis() - tLoop, total = took > played ? took - played : 0;      // the start's own animation was before this pass
   if (total > 150) {
     // At most one a minute: a slow screen (the lock scene, ~700 ms a frame) wrote one
     // every pass and pushed every other line out of the log (2026-11-19: 48 of 48).
     static uint32_t slowLoggedAt = 0;
     if (!slowLoggedAt || millis() - slowLoggedAt > 60000) {
       slowLoggedAt = millis() | 1;
-      logs.add(LOG_WARN, "slow %lu: in%u gps%u wf%u msh%u tk%u drw%u x%u bk%u",
-               (unsigned long)total, laps[0], laps[1], laps[2], laps[3], laps[4], laps[5], laps[6], laps[7]);
+      // Only the parts that count: with all eight the line was too long and lost its end.
+      static const char* const PART[8] = { "in", "gps", "wf", "msh", "tk", "drw", "x", "bk" };
+      char l[48];
+      int n = snprintf(l, sizeof(l), "slow %lu:", (unsigned long)total);
+      for (int i = 0; i < 8; i++)
+        if (laps[i] >= 20 && n < (int)sizeof(l)) n += snprintf(l + n, sizeof(l) - n, " %s%u", PART[i], (unsigned)laps[i]);
+      if (played && n < (int)sizeof(l)) snprintf(l + n, sizeof(l) - n, " fx%lu", (unsigned long)played);
+      logs.add(LOG_WARN, "%s", l);
     }
     extern char g_screenTitle[32];
     if (laps[5] > 150) Serial.printf("[W] draw slow: %ums on '%s'%s\n", laps[5], g_screenTitle, dimmer.asleep() ? " (screen off)" : "");
