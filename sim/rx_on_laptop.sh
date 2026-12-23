@@ -1,6 +1,6 @@
 #!/bin/sh
 # Random packets for the firmware's own mesh node (sim/rx_test.cpp): built here, run on the
-# laptop (see run_on_laptop.sh). usage: sim/rx_on_laptop.sh [seconds, 150 at most] [seed]
+# laptop (see run_on_laptop.sh). usage: sim/rx_on_laptop.sh [seconds, 150 at most, or peers] [seed]
 set -e
 cd "$(dirname "$0")/.."
 python sim/build_rx.py | grep -v "^cc" || exit 1

@@ -138,11 +138,32 @@ typedef int BaseType_t;
 typedef uint32_t TickType_t;
 inline void vTaskDelay(uint32_t ms) { delay(ms); }
 inline void vTaskDelete(void*) {}
+#if SIM_RX
+// The packet test (rx_test.cpp): MeshCore's one task of ours, and a round of it is run on the
+// spot when it is woken. Its second wait for work leaves it again.
+struct SimTask { void (*fn)(void*) = nullptr; void* arg = nullptr; int rounds = 0; bool on = false, later = false, due = false; };   // later: a test wakes it itself, when due
+inline SimTask& simTask() { static SimTask t; return t; }
+inline BaseType_t xTaskCreatePinnedToCore(void (*fn)(void*), const char*, uint32_t, void* arg, int, TaskHandle_t* h, int) {
+  simTask().fn = fn; simTask().arg = arg; if (h) *h = &simTask(); return pdPASS;
+}
+#else
 inline BaseType_t xTaskCreatePinnedToCore(void (*)(void*), const char*, uint32_t, void*, int, TaskHandle_t*, int) { return pdFALSE; }
+#endif
 inline BaseType_t xTaskCreate(void (*)(void*), const char*, uint32_t, void*, int, TaskHandle_t*) { return pdFALSE; }
-// Task notifications (ui.cpp's frame pusher): never reached, since no task is ever made here.
+// Task notifications.
+#if SIM_RX
+struct SimTaskWaits {};
+inline uint32_t ulTaskNotifyTake(BaseType_t, TickType_t) { if (simTask().rounds++) throw SimTaskWaits(); return 1; }
+inline void xTaskNotifyGive(TaskHandle_t) {
+  SimTask& t = simTask();
+  if (t.later) { t.due = true; return; }
+  if (!t.fn) return;
+  t.rounds = 0; t.on = true; try { t.fn(t.arg); } catch (SimTaskWaits&) {} t.on = false;
+}
+#else
 inline uint32_t ulTaskNotifyTake(BaseType_t, TickType_t) { return 0; }
 inline void xTaskNotifyGive(TaskHandle_t) {}
+#endif
 inline SemaphoreHandle_t xSemaphoreCreateMutex() { return (void*)1; }
 inline SemaphoreHandle_t xSemaphoreCreateBinary() { return (void*)1; }
 inline int xSemaphoreTake(SemaphoreHandle_t, uint32_t) { return pdTRUE; }

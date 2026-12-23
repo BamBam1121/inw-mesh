@@ -2,6 +2,8 @@
 // firmware builds it, hearing noise, broken packets, and well-made ones with anything at all
 // inside - from people we have a key with, in channels we are in, in answer to what we asked.
 //   sim/rx_on_laptop.sh [seconds] [seed]
+// Or a full list of contacts, and who a message is from (peersRun):
+//   sim/rx_on_laptop.sh peers
 #include <Arduino.h>
 #include <SD.h>
 #include <SPIFFS.h>
@@ -13,10 +15,14 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <deque>
+#include <ArduinoJson.h>
 #define private public
 #define protected public
+#define class struct
 #include "node.h"
 #include "history.h"
+#undef class
 #undef private
 #undef protected
 #include "app.h"
@@ -239,7 +245,163 @@ static std::string anyPacket() {
   }
 }
 
+// ---- 2000 contacts, many with a sender's first byte, and the sender last in the table ----
+// How often a shared secret was worked out, by the loop and by the task on the other core,
+// and how long: some 20 ms each on the chip, which the loop hasn't got.
+static int s_exLoop = 0, s_exTask = 0;
+static double s_exUs = 0;
+static double nowUs() { return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+extern "C" void __real_ed25519_key_exchange(unsigned char* s, const unsigned char* pub, const unsigned char* prv);
+extern "C" void __wrap_ed25519_key_exchange(unsigned char* s, const unsigned char* pub, const unsigned char* prv) {
+  const double t = nowUs();
+  __real_ed25519_key_exchange(s, pub, prv);
+  if (simTask().on) { s_exTask++; s_exUs += nowUs() - t; } else s_exLoop++;
+}
+struct Cost { int loop = 0, task = 0; double us = 0; };
+static Cost s_most;                                           // the dearest packet
+static Cost heard(const std::string& s, int loops = 1) {
+  Cost c; const int l0 = s_exLoop, t0 = s_exTask;
+  for (int i = 0; i < loops; i++) {
+    const double at = nowUs(), ex = s_exUs;
+    if (!i) hear(s); else { s_ms += 5; nodeLoop(); }
+    c.us = std::max(c.us, nowUs() - at - (s_exUs - ex));       // the task's work is not the loop's
+  }
+  c.loop = s_exLoop - l0; c.task = s_exTask - t0;
+  s_most.loop = std::max(s_most.loop, c.loop); s_most.task = std::max(s_most.task, c.task); s_most.us = std::max(s_most.us, c.us);
+  return c;
+}
+static Peer peerWith(int byte) {
+  Peer p;
+  do p.id = mesh::LocalIdentity(&s_rng); while (p.id.pub_key[0] != byte);
+  p.id.calcSharedSecret(p.secret, g_node->self_id);
+  return p;
+}
+static void know(const uint8_t* pub, const char* name, uint32_t lastmod, uint8_t flags = 0) {
+  ContactInfo c; memset(&c, 0, sizeof(c));
+  memcpy(c.id.pub_key, pub, 32); c.type = ADV_TYPE_CHAT; c.out_path_len = OUT_PATH_UNKNOWN; c.lastmod = lastmod; c.flags = flags;
+  strncpy(c.name, name, sizeof(c.name) - 1);
+  g_node->addContact(c);
+}
+static bool said(const Peer& p, const char* text) { HistMsg* m = history.last(ConvKey::contact(p.id.pub_key)); return m && !strcmp(m->text, text); }
+static std::string dm(const Peer& p, const char* text) { return fromPeer(1, PAYLOAD_TYPE_TXT_MSG, p, le32(++rtc_clock.t) + '\0' + text); }
+static void startAgain() {                                    // no secret is known after a start
+  for (int i = 0; i < g_node->num_contacts; i++) g_node->contacts[i].shared_secret_valid = false;
+}
+static void nobodyElse() { g_node->resetContacts(); }
+
+static void peersRun() {
+  s_part = "2000 contacts";
+  nobodyElse();
+  const int self0 = g_node->self_id.pub_key[0], B = self0 == 0x42 ? 0x43 : 0x42;
+  const Peer last = peerWith(B);
+  // 1999 others, 20 of them with his byte (as many as come by chance with 2000), all older.
+  for (int i = 0; i < 1999; i++) {
+    uint8_t k[32]; for (uint8_t& b : k) b = (uint8_t)rnd();
+    if (k[0] == B || !k[0]) k[0] = B + 1;
+    if (i % 95 == 5 && i / 95 < 20) k[0] = B;
+    char n[16]; snprintf(n, sizeof(n), "node %d", i);
+    know(k, n, 1000 + i);
+  }
+  know(last.id.pub_key, "last", 900);                          // and heard longest ago: the last to be tried
+  int same = 0; for (int i = 0; i < g_node->num_contacts; i++) same += g_node->contacts[i].id.pub_key[0] == B;
+  ok(g_node->getNumContacts() == 2000 && same == 21, "2000 contacts, 21 with the sender's byte, the sender last in the table");
+
+  Cost c = heard(dm(last, "from the last one"), 3);
+  ok(said(last, "from the last one"), "his message arrives");
+  printf("      secrets worked out: %d on the loop, %d by the task; %.0f us of the loop here\n", c.loop, c.task, c.us);
+  ok(c.loop == 0, "and the loop worked out no secret for it");
+  c = heard(dm(last, "a second one"), 3);
+  printf("      the next: %.0f us\n", c.us);
+  ok(said(last, "a second one") && !c.loop && !c.task, "his next one arrives, with nothing left to work out");
+
+  // Our message to him, and the receipt in a path back, as it comes for a flooded one.
+  const uint32_t id = history.add(ConvKey::contact(last.id.pub_key), HF_OUT, ST_SENDING, "me", "hello there", rtc_clock.t);
+  g_node->sendDM(last.id.pub_key, "hello there", id);
+  for (int i = 0; i < 5; i++) { s_ms += 50; nodeLoop(); }
+  uint32_t ack = 0; for (auto& p : g_node->_pending) if (p.used && p.histId == id) ack = p.acks[p.attempt & 3];
+  startAgain();
+  heard(fromPeer(1, PAYLOAD_TYPE_PATH, last, std::string("\x02\xAA\xBB", 3) + (char)PAYLOAD_TYPE_ACK + le32(ack)), 3);
+  ContactInfo* ci = g_node->contact(last.id.pub_key);
+  ok(ack && ci && ci->out_path_len == 2 && ci->out_path[0] == 0xAA && ci->out_path[1] == 0xBB, "the path to him arrives");
+  HistMsg* m = history.last(ConvKey::contact(last.id.pub_key));
+  ok(m && m->status == ST_DELIVERED, "and the receipt in it: delivered");
+
+  // A message for us that nobody here sent, right after a start: every one of the 21 is tried.
+  startAgain();
+  std::string junk; junk += (char)self0; junk += (char)B; junk += noise(178);
+  c = heard(packet(1, PAYLOAD_TYPE_TXT_MSG, junk), 4);
+  printf("      a message nobody can read: %d worked out on the loop, %d by the task; %.0f us of the loop here\n", c.loop, c.task, c.us);
+  ok(!c.loop && c.task == 21, "one nobody can read costs the loop no secret");
+  junk[5]++;
+  c = heard(packet(1, PAYLOAD_TYPE_TXT_MSG, junk), 4);
+  printf("      once all are known: %.0f us\n", c.us);
+  ok(!c.loop && !c.task, "and the next one none at all");
+
+  // While the task is at it: more come, a contact goes, and there are more than may wait.
+  s_part = "more at once";
+  for (int i = 0; i < 400; i++) { s_ms += 500; nodeLoop(); }
+  const int idle = g_node->_mgr->getFreeCount();
+  startAgain();
+  simTask().later = true;
+  Peer more[8];
+  for (int i = 0; i < 8; i++) { more[i] = peerWith(B); if (i < 7) { ContactInfo* old = g_node->contact(g_node->contacts[8 + i * 7].id.pub_key); g_node->removeContact(*old); } else { ContactInfo* old = g_node->contact(g_node->contacts[300].id.pub_key); g_node->removeContact(*old); } char n[16]; snprintf(n, sizeof(n), "more %d", i); know(more[i].id.pub_key, n, 5000 + i); }
+  const int l0 = s_exLoop;
+  for (int i = 0; i < 8; i++) { char t[24]; snprintf(t, sizeof(t), "words of %d", i); hear(dm(more[i], t)); }
+  int early = 0; for (int i = 0; i < 8; i++) { char t[24]; snprintf(t, sizeof(t), "words of %d", i); early += said(more[i], t); }
+  printf("      8 messages before the first is worked out: 5 wait, %d done on the loop (%d secrets)\n", early, s_exLoop - l0);
+  { ContactInfo* gone = g_node->contact(more[2].id.pub_key); g_node->removeContact(*gone); }
+  simTask().later = false; xTaskNotifyGive(nullptr);
+  for (int i = 0; i < 12; i++) { s_ms += 50; nodeLoop(); }
+  int all = 0; for (int i = 0; i < 8; i++) { char t[24]; snprintf(t, sizeof(t), "words of %d", i); if (i != 2) all += said(more[i], t); }
+  ok(all == 7, "all of them arrive, each from the one who wrote it");
+  ok(!said(more[2], "words of 2"), "but for one taken off the list meanwhile");
+  for (int i = 0; i < 400; i++) { s_ms += 500; nodeLoop(); }
+  ok(g_node->_mgr->getFreeCount() == idle, "and all the packets are free again");
+
+  // We become someone else (a key brought in by the phone) while it is at it.
+  startAgain();
+  simTask().later = true;
+  hear(dm(last, "to who we were"));
+  const mesh::LocalIdentity was = g_node->self_id;
+  g_node->self_id = mesh::LocalIdentity(&s_rng);
+  simTask().later = false; xTaskNotifyGive(nullptr);
+  for (int i = 0; i < 6; i++) { s_ms += 50; nodeLoop(); }
+  uint8_t want[32]; g_node->self_id.calcSharedSecret(want, last.id.pub_key);
+  ok(!memcmp(g_node->contact(last.id.pub_key)->getSharedSecret(g_node->self_id), want, 32), "a key changed meanwhile: no secret of the old one is kept");
+  g_node->self_id = was; startAgain();
+
+  // Everyone with the same byte, and people whose keys begin with the same four.
+  s_part = "one byte";
+  nobodyElse();
+  for (int i = 0; i < 300; i++) { uint8_t k[32]; for (uint8_t& b : k) b = (uint8_t)rnd(); k[0] = B; char n[16]; snprintf(n, sizeof(n), "node %d", i); know(k, n, 1000 + i); }
+  know(last.id.pub_key, "last", 2000);
+  c = heard(dm(last, "one of 301"), 3);
+  printf("      301 with one byte: %d worked out on the loop, %d by the task; %.0f us of the loop here\n", c.loop, c.task, c.us);
+  ok(said(last, "one of 301"), "301 contacts with one byte: a recently added one is still heard");
+  uint8_t twin[32]; memcpy(twin, last.id.pub_key, 32); twin[5] ^= 1; know(twin, "twin", 3000);
+  startAgain();
+  heard(dm(last, "not his twin"), 3);
+  ok(said(last, "not his twin") && !history.last(ConvKey::contact(twin)), "two keys with the same first five bytes: the right one of the two");
+
+  // The eight slots for strangers have keys of zeroes, and so a secret anyone knows.
+  s_part = "zero";
+  nobodyElse();
+  const Peer zero = peerWith(0);
+  know(zero.id.pub_key, "zero", 1000);
+  heard(dm(zero, "my key starts with 0"), 3);
+  ok(said(zero, "my key starts with 0"), "one whose key starts with 0 is heard");
+  Peer none; memset(&none.id.pub_key, 0, 32);
+  g_node->self_id.calcSharedSecret(none.secret, none.id.pub_key);
+  const uint32_t dms = s_events[(int)NodeEvent::DirectMsg];
+  heard(dm(none, "from nobody"), 3);
+  ok(s_events[(int)NodeEvent::DirectMsg] == dms, "and nobody can write with a key of zeroes");
+  printf("      the dearest packet: %d secrets on the loop, %d by the task, %.0f us of the loop here\n", s_most.loop, s_most.task, s_most.us);
+  double t = nowUs(); for (int i = 0; i < 50; i++) { uint8_t s[32]; g_node->self_id.calcSharedSecret(s, last.id.pub_key); }
+  printf("      one secret takes %.0f us here\n", (nowUs() - t) / 50);
+}
+
 int main(int argc, char** argv) {
+  const bool peers = argc > 1 && !strcmp(argv[1], "peers");
   const int secs = std::min(argc > 1 ? atoi(argv[1]) : 60, 150);
   const uint32_t seed = argc > 2 ? strtoul(argv[2], nullptr, 0) : 1;
   s_seed = seed ? seed : 1;
@@ -263,6 +425,12 @@ int main(int argc, char** argv) {
   const uint8_t K1[16] = {1, 2, 3}, K2[16] = {9, 9};
   g_node->addChannelNamed("#one", K1); g_node->addChannelNamed("#two", K2);
   for (int i = 0; i < 40; i++) { s_ms += 1000; nodeLoop(); }
+  if (peers) {
+    peersRun();
+    printf("%s: %d checks, %d failed\n", s_bad ? "FAILED" : "ALL PASS", s_checks, s_bad);
+    fflush(stdout);
+    _exit(s_bad ? 1 : 0);
+  }
 
   const int idle = g_node->_mgr->getFreeCount();
 

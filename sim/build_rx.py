@@ -1,6 +1,8 @@
 """Build the packet test (rx_test.cpp): the firmware's own node (src/node.cpp) on MeshCore as
 the firmware builds it, tools/patch_meshcore.py's changes included, with random packets for a
 radio. Needs one firmware build first, for MeshCore itself. Run it with sim/rx_on_laptop.sh.
+RX_STOCK=1: without the search through all contacts with a sender's byte, to see that the test
+of it ("peers") fails then.
 """
 import glob, os, shutil, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -14,9 +16,12 @@ MC, CR = os.path.join(LIB, "MeshCore"), os.path.join(LIB, "Crypto")
 class Env:                       # patch_meshcore.py asks PlatformIO for one: only its functions are wanted
     def AddBuildMiddleware(self, *a): pass
     def subst(self, s): return s.replace("$PROJECT_DIR", TREE)
+STOCK = os.environ.get("RX_STOCK") == "1"
 P = {"Import": lambda *a: None, "env": Env()}
 exec(open(os.path.join(TREE, "tools", "patch_meshcore.py"), encoding="utf-8").read(), P)
 P["store"] = lambda src: src.replace("((fs::SPIFFSFS *)_fs)->format()", "false").replace("esp_err_t nvs_err = nvs_flash_erase()", "int nvs_err = 0").replace("nvs_err == ESP_OK", "!nvs_err")   # nothing is formatted here
+P["mesh"] = lambda src: P["patch_mesh"](src).replace("//KEYS\n", "static void inwKeysWork() {}\n") if STOCK else P["patch_mesh_keys"](P["patch_mesh"](src))
+P["chat"] = lambda src: "void inwVerifyInline(bool on);\n" + src if STOCK else P["patch_basechatmesh"](src)
 def patched(path, fn):
     src = P[fn](open(os.path.join(MC, path), encoding="utf-8").read().replace("\r\n", "\n"))
     dst = os.path.join(OUT, os.path.basename(path))
@@ -26,7 +31,7 @@ def patched(path, fn):
 SRC = [os.path.join(FROM, f) for f in ("node.cpp", "selfcli.cpp", "history.cpp", "regions.cpp", "regional.cpp") if os.path.exists(os.path.join(FROM, f))]
 OWN = len(SRC)
 SRC += [os.path.join(ROOT, "sim", f) for f in ("rx_test.cpp", "hw_host.cpp", "hw_fs.cpp", "hw_nvs.cpp", "rx/crypto_rng.cpp")]
-SRC += [patched(*a) for a in (("examples/companion_radio/MyMesh.cpp", "patch_mymesh"), ("src/helpers/BaseChatMesh.cpp", "patch_basechatmesh"), ("src/Mesh.cpp", "patch_mesh"), ("examples/companion_radio/DataStore.cpp", "store"))]
+SRC += [patched(*a) for a in (("examples/companion_radio/MyMesh.cpp", "patch_mymesh"), ("src/helpers/BaseChatMesh.cpp", "chat"), ("src/Mesh.cpp", "mesh"), ("examples/companion_radio/DataStore.cpp", "store"))]
 SRC += [os.path.join(MC, f) for f in ("src/Dispatcher.cpp", "src/Identity.cpp", "src/Packet.cpp", "src/Utils.cpp")]
 SRC += [os.path.join(MC, "src", "helpers", f + ".cpp") for f in ("AdvertDataHelpers", "TxtDataHelpers", "ConfigSerializer", "IdentityStore", "StaticPoolPacketManager", "TransportKeyStore")]
 SRC += [os.path.join(CR, f + ".cpp") for f in ("AES128", "AESCommon", "BlockCipher", "Crypto", "Hash", "SHA256", "SHA512", "Ed25519", "Curve25519", "BigNumberUtil")]
@@ -57,7 +62,7 @@ for s in SRC:
     if r.returncode: bad = 1; print("\n".join([l for l in r.stderr.splitlines() if "error" in l][:8]) or r.stderr[-800:])
 if bad: sys.exit(1)
 exe = os.path.join(ROOT, ".pio", "sim", "rx_test.exe")
-r = subprocess.run([os.path.join(BIN, "g++.exe")] + objs + ["-o", exe, "-static", "-Wl,--wrap=__ms_vsnprintf", "-lssp"], env=env, capture_output=True, text=True)
+r = subprocess.run([os.path.join(BIN, "g++.exe")] + objs + ["-o", exe, "-static", "-Wl,--wrap=__ms_vsnprintf", "-Wl,--wrap=ed25519_key_exchange", "-lssp"], env=env, capture_output=True, text=True)
 if r.returncode:
     print("\n".join(sorted(set(l.split("undefined")[-1] if "undefined" in l else l for l in r.stderr.splitlines() if "undefined" in l or "multiple" in l or "cannot" in l)))[:5000] or r.stderr[-2000:]); sys.exit(1)
 print("built", exe)
