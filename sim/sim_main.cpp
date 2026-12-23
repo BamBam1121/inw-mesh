@@ -168,6 +168,7 @@ int askedTest(void (*shot)(const char*));   // asked_test.cpp
 int namesTest(void (*shot)(const char*));
 int leaksTest();                            // worn_test.cpp
 int crashTest();                            // test_crash.cpp
+int faultsTest();                           // faults_test.cpp
 int soundTest(const char* dir, void (*shot)(const char*));           // sound_test.cpp
 void savePicture(const char* name) { savePPM(nav.canvas(), name); }
 // What the USB "shot" command does: the screen as the panel would show it.
@@ -678,6 +679,7 @@ int main(int argc, char** argv) {
   if (argc > 2 && !strcmp(argv[2], "leaks")) return leaksTest();
   if (argc > 2 && !strcmp(argv[2], "crash")) return crashTest();
   if (argc > 2 && !strcmp(argv[2], "map")) { populateHistory(); return mapTest(savePPM); }
+  if (argc > 2 && !strcmp(argv[2], "faults")) return faultsTest();
   if (argc > 2 && !strcmp(argv[2], "shy")) return shyTest(shot);
   if (argc > 2 && !strcmp(argv[2], "sound")) return soundTest(s_out, shot);      // what the games sound like, as .wav files and by numbers
   if (argc > 2 && !strcmp(argv[2], "shypics")) return shyPics(shot, argc > 3 ? atoi(argv[3]) : 0);

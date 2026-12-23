@@ -342,7 +342,9 @@ static bool post(const String& body, const char* url = URL) {
   http.setTimeout(8000);
   if (!http.begin(tls, url)) return false;
   http.addHeader("Content-Type", "application/json");
+  wifi::Use use;
   const int code = http.POST(body);
+  use.went(code);
   http.end();
   // 2xx: it landed. 4xx: the server won't ever take this one (too big, rate limit
   // for today): drop it rather than retry forever. Anything else: try later.

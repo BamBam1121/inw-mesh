@@ -38,7 +38,7 @@ FIRMWARE = ["ui.cpp", "home.cpp", "games.cpp", "camerashy.cpp", "gamesound.cpp",
 SIM = ["sim_stubs.cpp", "sim_main.cpp", "serve_net.cpp",
        "walk.cpp", "walk_probe.cpp", "walk_data.cpp", "walk_stubs.cpp", "walk_host.cpp",
        "hw_host.cpp", "hw_fs.cpp", "hw_nvs.cpp", "hw_node.cpp", "hw_events.cpp", "hw_test.cpp",   # simulated storage (hw.h)
-       "games_demo.cpp", "shy_test.cpp", "lists_test.cpp", "sound_test.cpp", "worn_test.cpp", "test_crash.cpp", "asked_test.cpp"] + ["map_test.cpp"]
+       "games_demo.cpp", "shy_test.cpp", "lists_test.cpp", "sound_test.cpp", "worn_test.cpp", "test_crash.cpp", "asked_test.cpp", "map_test.cpp", "faults_test.cpp"]
 # The board's own screens (src/tdeck, src/m9); the pager build doesn't have them.
 BOARD_UI = [] if BOARD == "pager" else ["dashboard.cpp", "hwcheck.cpp"]
 # Firmware screens with more behind them (stubs in sim_stubs.cpp and walk_stubs.cpp).
@@ -82,7 +82,7 @@ def check_boot_order():
 
 
 FLAGS += ["-DARDUINOJSON_ENABLE_PROGMEM=0"]
-INC = ["-I" + p for p in (SRC, os.path.join(ROOT, "sim", "board"), os.path.join(ROOT, "sim", "overlay"), LGFX, arduinojson())]
+INC = ["-I" + p for p in (SRC, os.path.join(ROOT, "sim", "board"), os.path.join(ROOT, "sim", "overlay"), LGFX, arduinojson(), os.path.join(ROOT, "sim", "wifi"))]
 env = dict(os.environ, PATH=os.path.dirname(GXX) + os.pathsep + os.environ["PATH"])
 
 
@@ -138,7 +138,7 @@ def main():
     heads = glob.glob(os.path.join(SRC, "*.h")) + glob.glob(os.path.join(ROOT, "src", BOARD, "*.h")) + glob.glob(os.path.join(ROOT, "sim", "**", "*.h"), recursive=True)
     newest_h = max(os.path.getmtime(h) for h in heads)
     # The games' own code is taken in by their tests: those are old when it changed.
-    INSIDE = {"games_demo.cpp": ["games.cpp", "camerashy.cpp"], "shy_test.cpp": ["camerashy.cpp"], "sound_test.cpp": ["gamepatches.h"]}
+    INSIDE = {"games_demo.cpp": ["games.cpp", "camerashy.cpp"], "shy_test.cpp": ["camerashy.cpp"], "sound_test.cpp": ["gamepatches.h"], "faults_test.cpp": ["netwifi.cpp"]}
     def stale(src, o):
         if any(os.path.exists(o) and os.path.getmtime(o) < os.path.getmtime(os.path.join(SRC, f)) for f in INSIDE.get(os.path.basename(src), [])): return True
         return not os.path.exists(o) or os.path.getmtime(o) < max(os.path.getmtime(src), newest_h)

@@ -44,6 +44,15 @@ namespace wifi {
   void requestTile(uint8_t z, int32_t x, int32_t y);
   struct TileDone { uint8_t z; int32_t x, y; bool png; uint8_t* data; size_t len; };
   bool pollTile(TileDone& out);      // caller must free(out.data)
+  // Every request of the firmware's own is one of these while it lasts, and says how it went:
+  // Wi-Fi that says connected with nothing getting through is found by it (wifiheal.h), and
+  // the radio is left alone meanwhile.
+  class Use {
+  public:
+    Use();
+    ~Use();
+    void went(int code);            // the HTTP code, or HTTPClient's error below zero
+  };
   uint16_t tilesFetched();
   uint16_t tilesFailed();
   int lastHttpCode();

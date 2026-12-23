@@ -11,6 +11,7 @@
 #include "app.h"
 #include "netwifi.h"
 #include "settings.h"
+#include "crashnote.h"
 #include "logstore.h"
 #include "ui.h"
 #include "backlight.h"     // dimmer.idleFor(): only check for updates in a gap
@@ -121,7 +122,9 @@ Info check(bool beta) {
   info.beta = beta;
   String url = String(SITE) + (info.beta ? "ota-beta.json" : "ota.json");
   if (!http.begin(tls, url)) { strlcpy(info.error, "couldn't reach the update site", sizeof(info.error)); return info; }
+  wifi::Use use;
   int code = http.GET();
+  use.went(code);
   if (code < 0) {
     // Below zero the site never answered: the connection couldn't be opened or dropped
     // (-1 is "refused", which is also what a TLS handshake short of memory looks like).
@@ -132,7 +135,7 @@ Info check(bool beta) {
              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     http.end();
     delay(400);
-    if (http.begin(tls, url)) code = http.GET();
+    if (http.begin(tls, url)) { code = http.GET(); use.went(code); }
   }
   if (code != 200) {
 #ifdef OTA_BOARD
@@ -217,7 +220,9 @@ const char* install(const Info& info) {
   HTTPClient http;
   http.setTimeout(15000);
   if (!http.begin(tls, String(SITE) + (info.beta ? "firmware-beta.bin" : "firmware.bin"))) return "couldn't reach the update site";
+  wifi::Use use;                         // from here to the end nothing rejoins
   const int code = http.GET();
+  use.went(code);
   if (code != 200) { http.end(); snprintf(msg, sizeof(msg), "download failed (%d)", code); return msg; }
   const int len = http.getSize();
   if (len != (int)info.size) { http.end(); return "download size doesn't match"; }
@@ -356,6 +361,7 @@ static void askTask(void*) {
   askSite();                                 // everything it holds is let go in here: a deleted task runs no destructors
   __sync_synchronize();
   s_chk = 2;
+  crashnote::ending();
   vTaskDelete(nullptr);
 }
 

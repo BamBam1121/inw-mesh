@@ -228,6 +228,7 @@ void markPrefsDirty() {}
 namespace power {
 bool saver() { return sim::saver; }
 bool holding() { return false; }
+bool wifiMustWait() { return false; }
 }
 namespace wifi {
 bool enabled() { return true; }

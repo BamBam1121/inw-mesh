@@ -8,8 +8,10 @@
 #include <esp_sntp.h>
 #include <esp_heap_caps.h>
 #include "settings.h"
+#include "crashnote.h"
 #include "logstore.h"
 #include "wifiswitch.h"
+#include "wifiheal.h"
 #include "backlight.h"
 #include "app.h"           // dimmer.asleep(): back off harder while nobody's looking
 
@@ -30,6 +32,9 @@ static uint8_t s_try = 0;
 static uint32_t s_nextTry = 0;
 static uint8_t s_misses = 0;                 // joins that failed in a row (none of ours in range)
 static bool s_wasConnected = false;
+static WifiHeal s_heal;                      // connected, and nothing gets through
+static bool s_healing = false;               // scanning for a better access point because of it
+static uint32_t s_askedAt = 0;               // when someone last asked for the list of networks
 
 // When to try again after a failed join. Each try scans for up to 15 s, and Wi-Fi
 // scanning is about the hungriest thing the chip does: retrying every 20 s forever
@@ -103,12 +108,13 @@ static const char* resultText(Result r) {
   }
 }
 
-static void join(int k) {
+static void join(int k, int channel = 0, const uint8_t* bssid = nullptr) {     // bssid: that access point and no other
   s_joinSlot = s_lastSlot = k;
   s_joinAt = millis() | 1;
   s_assoc = false;
   s_reason = 0;
-  WiFi.begin(net(k).ssid, net(k).pass);
+  s_heal.fresh();
+  WiFi.begin(net(k).ssid, net(k).pass, channel, bssid);
 }
 
 static int scanFound() {
@@ -187,6 +193,10 @@ static void radioUp() {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(true);                   // modem sleep: coexists with BLE, saves power
+  // The strongest of several with the same name. As it comes, the first one heard is taken:
+  // the extender at the other end of the house, with the router in the same room.
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   WiFi.setAutoReconnect(false);          // we pick the network ourselves
   s_nextTry = millis();
 }
@@ -196,6 +206,7 @@ static void radioDown() {
 }
 static void switchTask(void*) {
   s_switch.work(radioUp, radioDown);
+  crashnote::ending();
   vTaskDelete(nullptr);
 }
 #if INW_DEV
@@ -208,7 +219,7 @@ void setEnabled(bool on, bool background) {
   s_misses = 0;                          // a fresh start: try straight away again
   if (!on) {
     s_joinSlot = s_joinNow = -1;
-    s_scanning = s_scanWanted = false;
+    s_scanning = s_scanWanted = s_healing = false;
     s_wasConnected = false;
   }
   logs.add(LOG_INFO, on ? "wifi on" : "wifi off");
@@ -254,10 +265,67 @@ const char* savedState(uint8_t i) {
   return s_result[i] > J_OK ? resultText(s_result[i]) : "";
 }
 
+static void askScan() {
+  s_scanResults = -1;
+  s_scanning = s_scanWanted = true;
+  s_scanAt = millis();
+  s_scanTryAt = millis() - 1000;                // tick() starts it, once the radio is up
+}
+
+Use::Use() { s_heal.begin(); }
+Use::~Use() { s_heal.end(); }
+void Use::went(int code) {
+  if (code > 0) { s_heal.answered(); return; }   // whatever it said: the network carried it
+  // Short of memory for a secure connection looks like "refused" and says nothing about Wi-Fi;
+  // nor does one that fell into our own rejoining.
+  if (code == HTTPC_ERROR_TOO_LESS_RAM || heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 24 * 1024) return;
+  if (!s_healing && s_joinSlot < 0) s_heal.silent();
+}
+
+// Connected, and several requests in a row got no answer: look round, then join the strongest
+// access point we know (wifiheal.h). Only with someone looking: in the dark nobody waits
+// for a map, and a scan is the hungriest thing the radio does. Nothing is waited for here.
+static void healTick() {
+  if (dimmer.asleep() || s_scanning || s_joinSlot >= 0 || s_joinNow >= 0) return;
+  if (!s_healing) {
+    if (s_askedAt && millis() - s_askedAt < 120000UL) return;       // someone is at the list of networks
+    if (WiFi.status() != WL_CONNECTED || !s_heal.due(millis())) return;
+    s_heal.healing(millis());
+    s_healing = true;
+    logs.add(LOG_WARN, "wifi: no answers, looking for a better one");
+    askScan();
+    return;
+  }
+  if (s_heal.inUse()) return;                    // something is being fetched after all: let it finish
+  s_healing = false;
+  if (WiFi.status() != WL_CONNECTED) return;     // it went by itself: tick() joins as always
+  WifiHeal::Seen seen[32];
+  int8_t slot[32];
+  const int n = min(s_scanResults, 32);
+  const String here = WiFi.BSSIDstr(), name = WiFi.SSID();
+  int back = -1;                                 // where we are, if the scan didn't hear it
+  for (uint8_t k = 0; k < s_count; k++) if (name == s_saved[k].ssid) back = k;
+  for (int i = 0; i < n; i++) {
+    slot[i] = -1;
+    for (uint8_t k = 0; k < s_count; k++) if (s_result[k] != J_PASSWORD && WiFi.SSID(i) == s_saved[k].ssid) slot[i] = k;
+    seen[i] = {slot[i] >= 0, WiFi.BSSIDstr(i) == here, WiFi.RSSI(i)};
+  }
+  const int pick = WifiHeal::choose(seen, n, s_heal.times() > 1);
+  if (pick < 0 && back < 0) return;              // a one-off join, and nothing else we know
+  WiFi.disconnect();
+  if (pick >= 0) {
+    uint8_t bssid[6];
+    memcpy(bssid, WiFi.BSSID(pick), 6);
+    join(slot[pick], WiFi.channel(pick), bssid);
+  } else join(back);
+  s_nextTry = millis() + 20000;
+}
+
 static void joinSaved() {
   const int slot = s_joinNow;
   if (slot < 0) return;
   s_joinNow = -1;
+  s_healing = false;
   s_result[slot] = J_NONE;
   s_misses = 0;
   s_scanning = s_scanWanted = false;            // the join goes first
@@ -322,6 +390,7 @@ void tick() {
     app::setTime((uint32_t)time(nullptr));     // also writes the hardware RTC
     logs.add(LOG_INFO, "clock set from internet");
   }
+  healTick();
   if (!c && !s_scanning && s_joinSlot < 0 && (int32_t)(millis() - s_nextTry) >= 0) {
     s_nextTry = millis() + 20000;
     connectNext();
@@ -362,10 +431,9 @@ void forget(uint8_t i) {
 void startScan() {
   if (!s_switch.on()) setEnabled(true, true);
   if (!s_switch.on()) { s_scanning = s_scanWanted = false; s_scanResults = 0; return; }   // held back
-  s_scanResults = -1;
-  s_scanning = s_scanWanted = true;
-  s_scanAt = millis();
-  s_scanTryAt = millis() - 1000;                // tick() starts it, once the radio is up
+  s_healing = false;                            // someone is choosing: nothing is joined behind their back
+  s_askedAt = millis() | 1;
+  askScan();
 }
 bool scanDone() { return !s_scanning && s_scanResults >= 0; }
 
@@ -427,6 +495,7 @@ static void fetchTask(void*) {
     if (https && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 24 * 1024) {
       s_lastCode = -99; s_fail++; vTaskDelay(pdMS_TO_TICKS(2000)); continue;
     }
+    Use use;
     WiFiClient plain;
     TlsClient secure;
     if (https) secure.setInsecure();     // map imagery, nothing secret
@@ -438,7 +507,7 @@ static void fetchTask(void*) {
     http.addHeader("User-Agent", "SquatchMesh/1.0 (LilyGo T-Lora Pager mesh firmware; github.com/BamBam1121)");
     const int code = http.GET();
     s_lastCode = code;
-    bool ok = false;
+    bool ok = false, cut = false;        // cut: it began, and then nothing more came
     if (code == HTTP_CODE_OK) {
       const int len = http.getSize();
       if (len > 0 && len <= 96 * 1024) {
@@ -459,6 +528,7 @@ static void fetchTask(void*) {
             } else if (!st->connected()) break;
             else vTaskDelay(pdMS_TO_TICKS(5));
           }
+          cut = got < len;
           const bool isPng = got > 4 && buf[0] == 0x89 && buf[1] == 'P';
           const bool isJpg = got > 3 && buf[0] == 0xFF && buf[1] == 0xD8;
           if (got == len && (isPng || isJpg)) {
@@ -470,6 +540,7 @@ static void fetchTask(void*) {
       }
     }
     http.end();
+    use.went(cut ? HTTPC_ERROR_CONNECTION_LOST : code);
     if (ok) s_ok++; else s_fail++;
     vTaskDelay(pdMS_TO_TICKS(500));      // <= 2 requests/second, per OSM policy
   }
