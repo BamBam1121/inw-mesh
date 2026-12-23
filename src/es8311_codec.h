@@ -39,7 +39,9 @@ public:
   bool ok() const { return _ok; }
 
   // Install I2S and power the DAC path. Pair with stop().
-  bool start() {
+  // bufs, len: the queue, for who feeds it another way (gamesound.cpp, which also looks after
+  // what has been played itself: clear false).
+  bool start(int bufs = QUEUE_BUFS, int len = QUEUE_LEN, bool clear = true) {
     if (!_ok) return false;
     i2s_config_t cfg = {};
     cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
@@ -47,9 +49,9 @@ public:
     cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
     cfg.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;
     cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
-    cfg.dma_buf_count = QUEUE_BUFS;
-    cfg.dma_buf_len = QUEUE_LEN;
-    cfg.tx_desc_auto_clear = true;
+    cfg.dma_buf_count = bufs;
+    cfg.dma_buf_len = len;
+    cfg.tx_desc_auto_clear = clear;
     if (i2s_driver_install(PORT, &cfg, 0, nullptr) != ESP_OK) return false;
     i2s_pin_config_t pins = {};
     pins.mck_io_num = PIN_I2S_MCLK;

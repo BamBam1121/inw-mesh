@@ -76,6 +76,7 @@ public:
   // The thumbs are read from the glass itself (thumbs), two at a time. What arrives here only
   // says that a finger is the game's: not a banner's, the title's or the status bar's.
   bool touch(const TouchEvent& e) override {
+    if (soundTap(e)) return true;
     if (e.y < TOP && e.type != TouchEvent::Drag) return false;
     if (e.type == TouchEvent::Down) _mine = true;
     if (e.type == TouchEvent::Tap && !playing() && _m && !newTap(e)) go();
@@ -341,6 +342,65 @@ protected:
     static const char* const HINT[N_PLACES] = {"don't let them take your picture", "phones have to come close", "find the key first", "snowballs do as well",
                                                "it's their home, be quick", "bears only want a hug", "mind the drones", "they all want a picture"};
     say(_line, _level <= N_PLACES ? HINT[_level - 1] : kindOf(_level) == SNOW ? "bundle up" : "deeper than any map", 3200);
+    air();
+  }
+  // ---- what is heard --------------------------------------------------------------------
+  // How loud something at x, y is: with the distance, a little less from behind, and less
+  // round a corner. One speaker can't say left or right; near and ahead it can.
+  uint8_t loud(float x, float y, float reach, float most = 255) const {
+    const float dx = x - _x, dy = y - _y, d = sqrtf(dx * dx + dy * dy);
+    if (d >= reach) return 0;
+    const float near = 1 - d / reach, ahead = d > 0.3f ? (dx * cosf(_a) + dy * sinf(_a)) / d : 1;
+    return (uint8_t)(most * near * near * (0.8f + 0.2f * ahead) * (clear(_x, _y, x, y) ? 1 : 0.6f));
+  }
+  uint32_t dice(uint32_t n) { _dice ^= _dice << 13; _dice ^= _dice >> 17; _dice ^= _dice << 5; return _dice % n; }      // its own: the places are not made of it
+  void air() {                                             // the wind in the trees, a cave's breath
+    if (_bed > 0) gsnd::stop(_bed, 700);
+    const int kind = kindOf(_level);
+    _bed = gsnd::synth(kind == CAVE ? snd::DEEP : kind == SNOW ? snd::COLDWIND : snd::WIND, kind == CAMP ? 90 : 135);      // quiet: it is there all the time
+    _next = 2500;
+  }
+  void foot() {                                            // by what is under it
+    const int kind = kindOf(_level);
+    const float v = min(1.0f, sqrtf(_vx * _vx + _vy * _vy) / 2.6f);
+    if (v < 0.15f) return;
+    const gsnd::Patch& p = gateish(at((int)_x, (int)_y)) ? snd::BOARDS : kind == CAVE ? snd::STONE : kind == SNOW ? snd::CRUNCH : snd::GRASS;
+    gsnd::synth(p, (uint8_t)(150 + 100 * v), (_left = !_left) ? 1 : 0.92f);
+  }
+  // Those near him, and the small noises of the place.
+  void listen(uint32_t ms) {
+    if ((_ears += ms) < 120) return;
+    const uint32_t gone = _ears;
+    _ears = 0;
+    const Foe *drone = nullptr, *bear = nullptr, *sleeper = nullptr;
+    float dd = 1e9f, bd = 1e9f, sd = 1e9f;
+    for (int i = 0; i < _foes; i++) {
+      const Foe& e = _m->foe[i];
+      const float d = (e.x - _x) * (e.x - _x) + (e.y - _y) * (e.y - _y);
+      if (e.kind == DRONE && e.state < OFF && d < dd) { dd = d; drone = &e; }
+      if (e.kind == BEAR && e.state < OFF && d < bd) { bd = d; bear = &e; }
+      if (e.kind == BEAR && e.state == OUT && d < sd) { sd = d; sleeper = &e; }
+    }
+    const uint8_t hum = drone ? loud(drone->x, drone->y, 7.5f) : 0;
+    if (hum > 3 && !gsnd::playing(_hum)) _hum = gsnd::synth(snd::DRONE, hum);
+    else if (_hum > 0) { if (hum > 3) gsnd::volume(_hum, hum, 160); else { gsnd::stop(_hum, 300); _hum = -1; } }
+    auto due = [&](int& t) { t -= (int)gone; return t <= 0; };
+    if (due(_snuffle)) { const uint8_t v = bear && bear->state != IDLE ? loud(bear->x, bear->y, 7) : 0; if (v > 6) { gsnd::synth(snd::SNUFFLE, v, bear->state == REST ? 1.15f : 1); _snuffle = 1900 + dice(2600); } else _snuffle = 300; }
+    if (due(_snore)) { const uint8_t v = sleeper ? loud(sleeper->x, sleeper->y, 6) : 0; if (v > 6) { gsnd::synth(snd::SNORE, v); _snore = 2700 + dice(500); } else _snore = 400; }
+    if (!due(_next)) return;
+    const int kind = kindOf(_level);
+    if (kind == CAVE) { gsnd::synth(snd::DRIP, 50 + dice(160), 0.8f + dice(50) / 100.0f); _next = 900 + dice(4200); return; }
+    if (kind == SNOW) { _next = 5000; return; }
+    const Thing* fire = nullptr;
+    float fd = 30;
+    for (int i = 0; i < _plants; i++) {
+      const Thing& t = _m->plant[i];
+      const float d = (t.x + 0.5f - _x) * (t.x + 0.5f - _x) + (t.y + 0.5f - _y) * (t.y + 0.5f - _y);
+      if (t.what == 'F' && d < fd) { fd = d; fire = &t; }
+    }
+    if (fire) { gsnd::synth(snd::CRACKLE, loud(fire->x + 0.5f, fire->y + 0.5f, 5.5f), 0.7f + dice(70) / 100.0f); _next = 140 + dice(700); return; }
+    if (dice(5)) gsnd::synth(snd::CRICKET, 90 + dice(150), 0.94f + dice(12) / 100.0f); else gsnd::synth(snd::OWL, 60 + dice(120));
+    _next = 1800 + dice(6000);
   }
   void say(const char* a, const char* b = nullptr, uint16_t ms = 1700) { _msg = a; _msg2 = b; _msgAt = millis() | 1; _msgMs = ms; }
 
@@ -454,7 +514,9 @@ protected:
     const float dx = (_vx * c - _vy * n) * s, dy = (_vx * n + _vy * c) * s;
     if (!dx && !dy) return;
     slide(_x, _y, dx, dy, BODY);
+    const int step = (int)(_bob / 6.283185f);
     _bob += sqrtf(dx * dx + dy * dy) * 5.2f;
+    if ((int)(_bob / 6.283185f) != step) foot();
     if (_bob > 62.83185f) _bob -= 62.83185f;
     // What he is walking into: a gate, or his way on.
     const float reach = BODY + 0.14f;
@@ -468,8 +530,8 @@ protected:
       if (!gateish(w)) continue;
       Gate& g = _m->gate[_m->gateAt[my * MAPW + mx]];
       if (g.open) continue;
-      if (w == 'L' && !_hasKey) { if (!_msg || _msg != LOCKED) say(LOCKED, "there must be a key somewhere"); }
-      else { g.open = 1; if (w == 'L') say("unlocked"); }
+      if (w == 'L' && !_hasKey) { if (!_msg || _msg != LOCKED) { say(LOCKED, "there must be a key somewhere"); gsnd::synth(snd::LOCKED); } }
+      else { g.open = 1; if (w == 'L') { say("unlocked"); gsnd::synth(snd::UNLOCK); gsnd::synth(snd::later(snd::GATE, 220)); } else gsnd::synth(snd::GATE); }
     }
   }
   static constexpr const char* LOCKED = "locked";
@@ -480,7 +542,8 @@ protected:
     if (_map) { _map = false; return; }
     if (_toss || _since < 300) return;
     _toss = 1;
-    if (!_cones) { say("nothing left to throw", "the ones you threw lie about"); return; }
+    if (!_cones) { say("nothing left to throw", "the ones you threw lie about"); gsnd::synth(snd::EMPTY); return; }
+    gsnd::synth(snd::THROW);
     float dx = cosf(_a), dy = sinf(_a);
     // Near enough is good enough: it goes for whoever stands closest to the middle.
     float best = GAME_TOUCH ? 0.16f : 0.21f;
@@ -502,7 +565,7 @@ protected:
       const int n = 1 + (int)(go / 0.12f);
       for (int i = 0; i < n && f.on; i++) {
         const float x = f.x + f.dx * go / n, y = f.y + f.dy * go / n;
-        if (shut((int)x, (int)y) || height(f.t) < 0.06f) { drop(f.x, f.y); f.on = 0; break; }
+        if (shut((int)x, (int)y) || height(f.t) < 0.06f) { drop(f.x, f.y); f.on = 0; if (kindOf(_level) == SNOW) gsnd::synth(snd::CRUNCH, loud(f.x, f.y, 12), 1.2f); else gsnd::synth(snd::CONELANDS, loud(f.x, f.y, 12)); break; }
         f.x = x; f.y = y;
         for (int k = 0; k < _foes; k++) {
           Foe& e = _m->foe[k];
@@ -522,8 +585,11 @@ protected:
   }
   void hit(Foe& e) {
     static const uint8_t WORTH[4] = {50, 40, 80, 100};
+    const uint8_t v = max<uint8_t>(loud(e.x, e.y, 14), 90);
+    gsnd::synth(snd::BONK, v);
     if (--e.hp) { e.state = REST; e.t = 700; return; }
     _score += WORTH[e.kind];
+    gsnd::synth(snd::later(e.kind == BEAR ? snd::TOBED : e.kind == DRONE ? snd::DRONEDOWN : snd::EEK, 90), v, e.kind == YOUNGSTER ? 1.25f : 1);
     if (e.kind >= DRONE) { e.state = OUT; e.t = 0; say(e.kind == BEAR ? "sleep tight, bear" : "the drone needs a nap"); }
     else { e.state = OFF; e.t = 2600; say(e.kind == TOURIST ? "off he runs" : "off to tell the others"); }
   }
@@ -533,7 +599,9 @@ protected:
     if (_safe) return;
     _safe = 1500;
     if (e.kind != BEAR) _flashAt = millis() | 1;
+    gsnd::synth(e.kind == TOURIST ? snd::SHUTTER : e.kind == YOUNGSTER ? snd::PHONE : e.kind == DRONE ? snd::FROMABOVE : snd::HUG);
     if (--_hearts <= 0) { _hearts = 0; over(); return; }
+    gsnd::synth(snd::HURT);
     say(e.kind == BEAR ? "a big hug" : e.kind == DRONE ? "seen from above" : "click", e.kind == BEAR ? "too big" : "they got a picture");
   }
   void live(Foe& e, uint32_t ms) {
@@ -576,7 +644,7 @@ protected:
         }
         break;
       case HUNT:
-        if (sees && e.kind != BEAR && d < RANGE[e.kind] && !e.t) { e.state = AIM; e.t = max(560, 1200 - 50 * hard); return; }
+        if (sees && e.kind != BEAR && d < RANGE[e.kind] && !e.t) { e.state = AIM; e.t = max(560, 1200 - 50 * hard); gsnd::synth(snd::AIMING, max<uint8_t>(loud(e.x, e.y, 9), 40)); return; }
         break;
     }
     const float hx = e.hx - e.x, hy = e.hy - e.y, l = sqrtf(hx * hx + hy * hy);
@@ -601,16 +669,16 @@ protected:
       const float dx = t.x + 0.5f - _x, dy = t.y + 0.5f - _y;
       if (dx * dx + dy * dy > 0.3f) continue;
       const bool snow = kindOf(_level) == SNOW;
-      if (t.what == 'c') { if (_cones >= 30) continue; _cones = min(30, _cones + 6); say(snow ? "six snowballs" : "six pine cones"); }
-      else if (t.what == 'b') { if (_hearts >= HEARTS) continue; _hearts++; say("berries", "better already"); }
-      else if (t.what == 'k') { _hasKey = true; say("the key", "now where was that gate"); }
-      else { _score += 25; say("a picture of you", "nobody needs to see that"); }
+      if (t.what == 'c') { if (_cones >= 30) continue; _cones = min(30, _cones + 6); say(snow ? "six snowballs" : "six pine cones"); if (snow) gsnd::synth(snd::CRUNCH, 255, 1.3f); gsnd::synth(snd::CONES); }
+      else if (t.what == 'b') { if (_hearts >= HEARTS) continue; _hearts++; say("berries", "better already"); gsnd::synth(snd::BERRY); }
+      else if (t.what == 'k') { _hasKey = true; say("the key", "now where was that gate"); gsnd::synth(snd::KEYS); }
+      else { _score += 25; say("a picture of you", "nobody needs to see that"); gsnd::synth(snd::SNAPSHOT); }
       _taken |= 1ULL << i;
     }
     for (int i = 0; i < _drops; i++) {
       const float dx = _drop[i].x - _x, dy = _drop[i].y - _y;
       if (dx * dx + dy * dy > 0.2f || _cones >= 30) continue;
-      _cones++;
+      _cones++; gsnd::synth(snd::ONECONE);
       _drop[i] = _drop[--_drops]; _nextDrop = _drops % MOST_DROPS;
       i--;
     }
@@ -620,6 +688,7 @@ protected:
     if (!_m || _map) return;                               // looking at the map: the woods wait
     if (!painted()) { dirty = true; return; }
     _fresh = true;
+    const uint32_t all = ms;
     while (ms) {
       const uint32_t n = min<uint32_t>(ms, 34);
       ms -= n;
@@ -634,6 +703,7 @@ protected:
       if (!playing()) return;
       pick();
     }
+    listen(all);
     // What he has seen of the place, for the map.
     for (int i = -8; i <= 8; i++) {
       float far; int side; char what;
@@ -647,6 +717,7 @@ protected:
     if (_hearts < 3) _hearts++;
     enter(_level + 1, esp_random() | 1);
     arrive();
+    gsnd::synth(snd::DONE);
   }
 
 #if BOARD_HAS_TOUCH
@@ -1109,6 +1180,7 @@ private:
     for (int i = 0; i < k.drops; i++) if (!in01(k.drop[i].x, k.drop[i].y)) return false;
     for (const auto& f : k.fly) if (f.on > 1 || (f.on && (!in01(f.x, f.y) || !(fabsf(f.dx) <= 1.01f && fabsf(f.dy) <= 1.01f)))) return false;
     _msg = nullptr;
+    air();
     _x = k.x; _y = k.y; _a = k.a; _hearts = k.hearts; _cones = k.cones; _hasKey = k.key; _drops = k.drops; _nextDrop = k.nextDrop; _taken = k.taken; _safe = k.safe; _since = k.since;
     memcpy(_m->foe, k.foe, sizeof(Foe) * _foes);
     memcpy(_drop, k.drop, sizeof(_drop));
@@ -1127,6 +1199,9 @@ private:
   int _hor = VH / 2, _lowest = VH, _highest = 0, _ones = 0;      // of the picture being drawn (look)
   float _stride = 0;
   uint32_t _cost = 0, _shownScore = 0xFFFFFFFF;
+  int _bed = -1, _hum = -1, _next = 2500, _snuffle = 0, _snore = 0;      // the wind and a drone as they play; ms until the next small noise
+  uint32_t _ears = 0, _dice = 0x9E37;
+  bool _left = false;
   uint16_t _hills = 0, _star = 0, _moon = 0, _msgMs = 0;
   const char *_msg = nullptr, *_msg2 = nullptr;
   char _line[40] = "";

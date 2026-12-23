@@ -5,6 +5,7 @@
 #include <Arduino.h>
 #include <math.h>
 #include "es8311_codec.h"
+#include "gamesound.h"
 
 // WAVE_CHIME: a music box / celesta (the note with its octave and twelfth over it).
 // WAVE_JINGLE: sleigh bells - a metal bell's out-of-tune overtones and a hiss, shaken
@@ -29,6 +30,7 @@ class JinglePlayer {
 public:
   bool begin(Es8311* codec) { _codec = codec; return codec && codec->ok(); }
   void setAmp(void (*fn)(bool on)) { _amp = fn; }
+  void amp(bool on) { if (_amp) _amp(on); }
   void setVolume(uint8_t pct) { _vol = pct; }
 
   // The task runs on core 1, beside the screen loop, not on core 0 with the radio stacks:
@@ -42,7 +44,7 @@ public:
     if (xTaskCreatePinnedToCore(task, "jingle", 4096, this, 5, nullptr, 1) != pdPASS) { _busy = false; _fail = 1; }
   }
 
-  // Why the last sound didn't play (1: no task, 2: I2S wouldn't start), once,
+  // Why the last sound didn't play (1: no task, 2: I2S wouldn't start, 3: a game kept the speaker), once,
   // for the log: a sound that fails is otherwise just silence.
   uint8_t takeFailure() { const uint8_t f = _fail; _fail = 0; return f; }
   void tick() {}
@@ -51,6 +53,8 @@ public:
 private:
   static void task(void* arg) {
     JinglePlayer* p = (JinglePlayer*)arg;
+    // A game's sounds may have the speaker: they see that a tune wants it, fade and let go.
+    if (!gsnd::portTake(400)) { p->_fail = 3; p->_busy = false; vTaskDelete(nullptr); return; }
     if (p->_amp) p->_amp(true);
     if (p->_codec->start()) {
       p->_codec->setVolumePercent(p->_vol);
@@ -67,6 +71,7 @@ private:
       else Serial.printf("[jingle] %s played through (latest feed %lu ms, the speaker holds %u ms)\n", p->_j->name, (unsigned long)late, (unsigned)Es8311::QUEUE_MS);
     } else p->_fail = 2;
     if (p->_amp) p->_amp(false);
+    gsnd::portGive();
     p->_busy = false;
     vTaskDelete(nullptr);
   }

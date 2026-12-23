@@ -19,6 +19,7 @@ public:
   void key(char c) override { if (!newKey(c)) jump(); }
 #if BOARD_HAS_TOUCH
   bool touch(const TouchEvent& e) override {
+    if (soundTap(e)) return true;
     if (e.type != TouchEvent::Down || e.y < TOP) return false;
     if (newTap(e)) return true;
     jump();
@@ -50,17 +51,20 @@ protected:
     him(); things();
     const float speed = min(150.0f + _dist / 45.0f, 300.0f);   // px a second, quicker as he goes
     const float dx = speed * s;
+    const int foot = (int)(_phase / 3.14159f), thou = (int)(_dist / 1000);
     if ((int)((_dist + dx) / 4) != far) { trees(); _dist += dx; trees(); }
     else _dist += dx;
     _phase += dx / 16.0f;
     _score = (uint32_t)(_dist / 10);
-    if (_y > 0 || _v > 0) { _y += _v * s; _v -= 900 * s; if (_y <= 0) { _y = 0; _v = 0; } }
+    if ((int)(_dist / 1000) != thou) gsnd::synth(snd::RUN_FAR);
+    if (_y > 0 || _v > 0) { _y += _v * s; _v -= 900 * s; if (_y <= 0) { _y = 0; _v = 0; gsnd::synth(snd::RUN_LAND); } }
+    else if ((int)(_phase / 3.14159f) != foot) gsnd::synth(snd::RUN_STEP, 200, foot & 1 ? 1 : 0.9f);
     for (auto& o : _o) {
       if (!o.w) continue;
       o.x -= dx;
       if (o.x + o.w < 0) { o.w = 0; continue; }
       // Kinder than it looks: only his middle and feet count.
-      if (o.x < MX + 9 && o.x + o.w > MX - 9 && _y < o.h - 4) { over(); return; }
+      if (o.x < MX + 9 && o.x + o.w > MX - 9 && _y < o.h - 4) { gsnd::synth(snd::RUN_OUCH, 255, o.rock ? 0.75f : 1); over(); return; }
     }
     if ((_next -= dx) <= 0) {
       for (auto& o : _o) if (!o.w) { o.rock = rnd(3) == 0; o.w = o.rock ? 16 : 22 + rnd(3) * 8; o.h = o.rock ? 24 : 15; o.x = W; break; }
@@ -106,7 +110,8 @@ private:
     for (int i = 0; i < 4; i++) { _o[i].x = k.o[i].x; _o[i].w = constrain(k.o[i].w, 0, 60); _o[i].h = constrain(k.o[i].h, 0, 40); _o[i].rock = k.o[i].rock; }
     return true;
   }
-  void jump() { if (go()) return; if (_y <= 0) _v = 345; }
+  bool everyKey() const override { return true; }
+  void jump() { if (go()) return; if (_y <= 0) { if (_v <= 0) gsnd::synth(snd::RUN_JUMP); _v = 345; } }
   struct Thing { float x; int w = 0, h = 0; bool rock = false; } _o[4];
   float _y = 0, _v = 0, _dist = 0, _phase = 0, _next = 0;
 };
@@ -125,6 +130,7 @@ public:
   void key(char c) override { if (newKey(c) || go()) return; const int d = dirOf(c); if (d >= 0) turn(d); }
 #if BOARD_HAS_TOUCH
   bool touch(const TouchEvent& e) override {
+    if (soundTap(e)) return true;
     if (e.y < TOP && e.type != TouchEvent::Drag) return false;
     if (e.type == TouchEvent::Tap) { if (!newTap(e)) go(); return true; }
     if (e.type == TouchEvent::Down) { _ax = _ay = 0; return true; }
@@ -166,14 +172,14 @@ protected:
     const int c = _b[_head];
     int x = c % NX, y = c / NX;
     if (_dir == 0) y--; else if (_dir == 1) x++; else if (_dir == 2) y++; else x--;
-    if (x < 0 || y < 0 || x >= NX || y >= NY) { over(); return; }
+    if (x < 0 || y < 0 || x >= NX || y >= NY) { gsnd::synth(snd::RUN_OUCH); over(); return; }
     const int to = y * NX + x;
     const bool ate = to == _food;
     if (!ate) _on[_b[(_head + N - _len + 1) % N]] = false;      // the tail moves off first, so following it is fine
-    if (_on[to]) { over(); return; }
+    if (_on[to]) { gsnd::synth(snd::RUN_OUCH, 220, 1.2f); over(); return; }
     _head = (_head + 1) % N;
     _b[_head] = to; _on[to] = true;
-    if (ate) { _len++; _score++; if (_len >= N) { over(); return; } feed(); square(_food, _food); }
+    if (ate) { _len++; _score++; gsnd::synth(snd::EAT, 255, snd::up(min(_len / 4, 12) * 0.5f)); if (_len >= N) { over(); return; } feed(); square(_food, _food); }
     ends();
   }
   void paint(Canvas& g) override {
@@ -222,7 +228,7 @@ private:
     return true;
   }
   static_assert(10 + 2 * N <= SAVE_MAX, "a full board must fit");
-  void turn(int d) { if (((d + 2) & 3) != _dir) _want = d; }     // never straight back on itself
+  void turn(int d) { if (((d + 2) & 3) == _dir) return; if (_want != d) gsnd::synth(snd::TURN); _want = d; }     // never straight back on itself
   void feed() { do _food = rnd(N); while (_on[_food]); }
   uint16_t _b[N];
   bool _on[N];
@@ -246,6 +252,7 @@ public:
   void key(char c) override { if (newKey(c) || go()) return; const int d = dirOf(c); if (d >= 0) slide(d); }
 #if BOARD_HAS_TOUCH
   bool touch(const TouchEvent& e) override {
+    if (soundTap(e)) return true;
     if (e.y < TOP && e.type != TouchEvent::Drag) return false;
     if (e.type == TouchEvent::Tap) { if (!newTap(e)) go(); return true; }
     if (e.type == TouchEvent::Down) { _ax = _ay = 0; _slid = false; return true; }
@@ -332,6 +339,8 @@ private:
   static int at(int d, int i, int k) { return d == 0 ? k * 4 + i : d == 2 ? (3 - k) * 4 + i : d == 3 ? i * 4 + k : i * 4 + 3 - k; }
   void slide(int d) {
     bool moved = false;
+    int most = 0, made = 0;                            // the highest there was, and the highest that has just come about
+    for (uint8_t v : _c) most = max(most, (int)v);
     _runs = 0; _joined = 0;
     for (int i = 0; i < 4; i++) {
       uint8_t out[4] = {};
@@ -343,11 +352,14 @@ private:
         if (n && out[n - 1] == v && !joined) { out[n - 1]++; _score += 1UL << out[n - 1]; joined = true; }   // a joined tile doesn't join again
         else { out[n++] = v; joined = false; }
         _run[_runs++] = {(uint8_t)at(d, i, k), (uint8_t)at(d, i, n - 1), v};
-        if (joined) _joined |= 1u << at(d, i, n - 1);
+        if (joined) { _joined |= 1u << at(d, i, n - 1); made = max(made, (int)out[n - 1]); }
       }
       for (int k = 0; k < 4; k++) { uint8_t& c = _c[at(d, i, k)]; if (c != out[k]) { c = out[k]; moved = true; } }
     }
     if (!moved) return;
+    gsnd::synth(snd::SLIDE);
+    static const uint8_t BAR[5] = {0, 2, 4, 7, 9};     // five notes that go with one another, higher with each doubling
+    if (made > most && made >= 7) gsnd::synth(snd::TILE); else if (made) gsnd::synth(snd::JOIN, 255, snd::up((made - 2) / 5 * 12 + BAR[(made - 2) % 5]));
     if (inMotion()) moving();                          // the one before, where it had got to
     _at = motion::stamp();
     drop();
@@ -471,6 +483,7 @@ public:
       if (e.type == TouchEvent::Up || e.type == TouchEvent::Tap) { _fx = e.x; _fy = e.y; letGo(); return true; }
       putBack();                                    // a second finger, or the lift that never came
     }
+    if (soundTap(e)) return true;
     if (e.y < TOP) return false;
     if (e.type == TouchEvent::Tap) { if (!newTap(e)) begin(); return true; }
     if (e.type != TouchEvent::Down || !playing()) return true;
@@ -479,6 +492,7 @@ public:
       putBack();
       _held = i; _byKeys = _keys = false;
       _fx = e.x; _fy = e.y; _grabAt = motion::stamp();
+      gsnd::synth(snd::LIFT);
     }
     return true;
   }
@@ -581,7 +595,8 @@ protected:
   void place(int slot, int x, int y, int ox, int oy) {
     const int k = _hand[slot];
     const Shape& s = shape(k);
-    hand(); waiting(); words();                      // the others may have no place any more
+    gsnd::synth(snd::PLACE, 255, 1.14f - 0.03f * (s.w + s.h) * (s.w + s.h > 5 ? 1.4f : 1));      // a big one sounds bigger
+    hand(); waiting(); words();            // the others may have no place any more
     uint8_t rows, cols;
     full(k, x, y, rows, cols);
     _put = 0; _ox = ox; _oy = oy; _putAt = motion::stamp();
@@ -606,6 +621,8 @@ protected:
       _streak = min(_streak + 1, 99); _dry = 0;
       const int got = lines * (lines + 1) * 5 * _streak + (left ? 0 : 100);
       _score += got;
+      if (left) gsnd::synth(lines > 1 ? snd::CLEAR2 : snd::CLEAR, 255, snd::up(min(_streak - 1, 9)));
+      else gsnd::synth(snd::ALLCLEAR);
       char b[24];
       if (!left) snprintf(b, sizeof(b), "all clear! +%d", got);
       else if (_streak > 1) snprintf(b, sizeof(b), "+%d  streak %d", got, _streak);
@@ -726,6 +743,7 @@ private:
   bool begin() { if (!go()) return false; _held = -1; return true; }     // paused in the middle of a move: it is back in its place
   void putBack() {
     if (_held < 0) return;
+    gsnd::synth(snd::BACK);
     hand(); waiting(_held); words();
     if (!_byKeys) { hang(_hand[_held], _bx, _by); _back = _held; _backAt = motion::stamp(); }
     _held = -1;
@@ -776,31 +794,35 @@ private:
       if (d < best && can(k, i % B, i / B)) { best = d; _x = i % B; _y = i / B; }
     }
     _held = _sel; _byKeys = true; _noAt = 0;
+    gsnd::synth(snd::LIFT);
     _gx.set(_x * C); _gy.set(_y * C);
     hand(); waiting(_held); words();
   }
-  void swap() { if (!shown()) return; const bool had = _held >= 0; if (had) hand(); pick(1); if (had) take(); }
+  void swap() { if (!shown()) return; const bool had = _held >= 0; if (had) hand(); pick(1); if (had) take(); else gsnd::synth(snd::TICK); }
   void use() {
     if (!shown()) return;
     if (_held < 0) take();
     else if (can(_hand[_held], _x, _y)) place(_held, _x, _y, 0, 0);
-    else { _noAt = motion::stamp(); hand(); }
+    else { _noAt = motion::stamp(); hand(); gsnd::synth(snd::NOROOM); }
   }
   void steer(int dx, int dy) {
     if (!shown() || !(dx || dy)) return;
-    if (_held < 0) { pick(dx + dy ? dx + dy : dx); return; }
+    if (_held < 0) { pick(dx + dy ? dx + dy : dx); gsnd::synth(snd::TICK); return; }
     const Shape& s = shape(_hand[_held]);
     hand();
+    const int was = _y * B + _x;
     _x = constrain(_x + dx, 0, B - s.w); _y = constrain(_y + dy, 0, B - s.h);
+    if (_y * B + _x != was) gsnd::synth(snd::TICK, 180, 0.8f);
     hand();
   }
   void wheel(int d) {
     if (!shown()) return;
-    if (_held < 0) { pick(d); return; }
+    if (_held < 0) { pick(d); gsnd::synth(snd::TICK); return; }
     int c = _y * B + _x;
     hand();
     for (int n = min(abs(d), 8); n; n--) do c = (c + (d > 0 ? 1 : B * B - 1)) % (B * B); while (!can(_hand[_held], c % B, c / B));
     _x = c % B; _y = c / B;
+    gsnd::synth(snd::TICK, 180, 0.8f);
     hand();
   }
 
@@ -863,6 +885,7 @@ public:
   }
 #if BOARD_HAS_TOUCH
   bool touch(const TouchEvent& e) override {
+    if (soundTap(e)) return true;
     if (e.y < TOP && e.type != TouchEvent::Drag && e.type != TouchEvent::Swipe) return false;
     if (e.type == TouchEvent::Down) { _ax = _ay = 0; _downAt = millis(); _mine = _count; return true; }
     if (e.type == TouchEvent::Tap) { if (!newTap(e) && !go() && _mine == _count) turn(); return true; }
@@ -977,7 +1000,7 @@ protected:
   void fall() { piece(); _y++; piece(); if (_y > _low) { _low = _y; _moves = 0; _rest = 0; } }
   // Moved or turned, it may lie a little longer; not for ever.
   void stirred() { if (_moves < 12) { _moves++; _rest = 0; } piece2(); }
-  void move(int d) { if (playing() && fits(_kind, _rot, _x + d, _y)) { piece2(); _x += d; stirred(); } }
+  void move(int d) { if (playing() && fits(_kind, _rot, _x + d, _y)) { piece2(); _x += d; stirred(); gsnd::synth(snd::SCRAPE); } }
   void lower() {
     if (!playing()) return;
     if (fits(_kind, _rot, _x, _y + 1)) { fall(); _since = 0; } else _rest += REST_MS / 2;       // down while it lies: settled sooner
@@ -987,7 +1010,7 @@ protected:
     _turnedAt = millis();
     // Against a wall, the floor or another boulder it steps aside if there is room there.
     static const int8_t TRY[][2] = {{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, -1}, {-1, -1}, {2, 0}, {-2, 0}, {0, -2}};
-    for (const auto& s : TRY) if (fits(_kind, _rot + 1, _x + s[0], _y + s[1])) { piece2(); _rot = (_rot + 1) & 3; _x += s[0]; _y += s[1]; stirred(); return; }
+    for (const auto& s : TRY) if (fits(_kind, _rot + 1, _x + s[0], _y + s[1])) { piece2(); _rot = (_rot + 1) & 3; _x += s[0]; _y += s[1]; stirred(); gsnd::synth(snd::TWIST); return; }
   }
   int floorY() const { int y = _y; while (fits(_kind, _rot, _x, y + 1)) y++; return y; }
   void drop() {
@@ -997,10 +1020,12 @@ protected:
     if (_ran >> 1 & 1) trail();                         // the last one's, still in the picture
     if (to - _y > 1) { _trailAt = motion::stamp(); _trail = cells(_kind, _rot); _tx = _x; _ty = _y; _tTo = to; _tInk = _kind; }
     _score += (to - _y) / 2;
+    gsnd::synth(to - _y > 1 ? snd::DROPPED : snd::THUD);
     _y = to;
-    land();
+    land(false);
   }
-  void land() {
+  void land(bool softly = true) {
+    if (softly) gsnd::synth(snd::THUD);
     const Four f = cells(_kind, _rot);
     piece();
     for (int i = 0; i < 4; i++) _c[_y + f.y[i]][_x + f.x[i]] = (_kind + 1) | links(f, i);
@@ -1039,6 +1064,7 @@ protected:
     shaft(); him();
     mark((WX - 8) / 2 - 60, TOP + 20, (WX - 8) / 2 + 60, TOP + 98);
     char b[24];
+    gsnd::synth(level() != was ? snd::LEVEL : snd::CRUMBLE, 255, level() != was ? 1 : snd::up(2 * (n - 1)));
     if (level() != was) snprintf(b, sizeof(b), "level %d", level()); else snprintf(b, sizeof(b), "+%d", got);
     _shout.say(b);
   }

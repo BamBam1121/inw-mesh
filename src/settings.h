@@ -90,6 +90,7 @@ struct UiSettings {
   bool     squatchQuiet  = false;     // lock screen: the sasquatch's speech bubble off (it talks by default)
   uint8_t  mapNodes      = 0;         // map: 0 every node with a position, 1 only favourites, 2 none (GitHub #10)
   uint8_t  chatText      = 0;         // chat message text: 0 normal, 1 large, 2 extra large (GitHub #14)
+  bool     gamesQuiet    = false;     // the games' own sounds off (games: v)
 
   void load();
   void save();

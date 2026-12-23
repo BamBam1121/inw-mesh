@@ -48,6 +48,7 @@
 #include "haptic.h"
 #include "es8311_codec.h"
 #include "audio_jingle.h"
+#include "gamesound.h"
 #include "logstore.h"
 #include "theme.h"
 #include "app.h"
@@ -773,6 +774,8 @@ static bool quietHours() {
   const uint8_t h = tm.tm_hour, a = ui_settings.dndStart, b = ui_settings.dndEnd;
   return a <= b ? (h >= a && h < b) : (h >= a || h < b);
 }
+
+bool app::soundAllowed() { return ui_settings.sound && !quietHours(); }
 
 enum class AlertKind : uint8_t { Msg, Dm, Mention };
 
@@ -1574,6 +1577,18 @@ static void usbCommands() {
       Serial.printf("[sent] %lu pictures in %lu ms, %lu.%lu a second, %luus each\n", (unsigned long)n, (unsigned long)ms,
                     (unsigned long)(n * 1000 / ms), (unsigned long)(n * 10000 / ms % 10), (unsigned long)(n ? nav.slideUs / n : 0));
       nav.slideN = nav.slideUs = 0; at = millis();
+      continue;
+    }
+    // "gsnd": how the games' mixer does; with a game open, "gsnd play" is a row of test tones.
+    if (!strncmp(line, "gsnd", 4)) {
+      const gsnd::Stats s = gsnd::stats();
+      Serial.printf("[gsnd] speaker %d busy %d heard %d, %d voices, queue %d ms %s, longest mix %lu us, latest feed %lu ms, holes %lu; internal %u kB free, largest %u\n", gsnd::speaker(), gsnd::busy(),
+                    gsnd::can(), s.voices, s.ring, s.direct ? "written straight to the DMA" : "through the driver", (unsigned long)s.mixUs, (unsigned long)s.lateMs, (unsigned long)s.holes,
+                    (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024), (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
+      if (strstr(line, "play")) {
+        const gsnd::Patch p = {3, 9, 0, false, {}, {{gsnd::SINE, 140, 0, 4, 80, 120, 440, 0}, {gsnd::SINE, 140, 220, 4, 80, 120, 660, 0}, {gsnd::SINE, 140, 440, 4, 80, 300, 880, 0}}};
+        Serial.printf("[gsnd] handle %d\n", gsnd::synth(p));
+      }
       continue;
     }
     // "snd": a 1 s test tone, reporting each stage of the audio path.
@@ -2711,9 +2726,10 @@ void loop() {
   dimmer.tick();
   blPinGuard();
   jingle.tick();
+  gsnd::tick();
   if (const uint8_t f = jingle.takeFailure())
     logs.add(LOG_WARN, "sound failed: %s, internal RAM %u kB free, largest %u kB",
-             f == 1 ? "no task" : "no I2S",
+             f == 1 ? "no task" : f == 2 ? "no I2S" : "speaker in use",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
 
@@ -2850,7 +2866,7 @@ void loop() {
   power::sleepDiagnosticMeshContext(meshBlock == 1 ? SleepReason::MeshPoolInvalid :
     meshBlock == 2 ? SleepReason::MeshTxQueue : meshBlock == 3 ? SleepReason::MeshAllocated :
     SleepReason::RadioNotRx);
-  power::SleepInputs idle{dimmer.asleep(), jingle.playing(), battery.pluggedIn(),
+  power::SleepInputs idle{dimmer.asleep(), jingle.playing() || gsnd::busy(), battery.pluggedIn(),
     bleEnabled(), wifi::enabled(), s_gpsRail,
     g_node && (meshBlock != 0 || !radioReceiving), s_radioOk,
     motion::needsFastPolling(), foreground, app::nfcActive(), motion::irqWatch(), now + deadline.ms()};
@@ -2870,5 +2886,5 @@ void loop() {
   }
   const bool slept = power::idleLightSleep(idle);
   if (storeHeld) inwStoreEndSleep();
-  if (!slept) delay(dimmer.asleep() && !jingle.playing() && !bleConnected() ? 30 : 2);
+  if (!slept) delay(dimmer.asleep() && !jingle.playing() && !gsnd::busy() && !bleConnected() ? 30 : 2);
 }

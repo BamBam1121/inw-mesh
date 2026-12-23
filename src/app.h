@@ -38,6 +38,7 @@ namespace app {
   uint16_t unread();
   void     applyDisplay();        // brightness, timeouts, keyboard light
   void     applySound();
+  bool     soundAllowed();        // sounds are on, and no silent mode or quiet hours
   void     applyHaptics();
   void     keysPump();               // read the keyboard now, into the queue the loop takes keys from (fx calls it each frame)
   bool     pressedSince(bool begin);  // true: notes what is held now. false: has anything been pressed since, or the wheel turned? It stays there for the loop
