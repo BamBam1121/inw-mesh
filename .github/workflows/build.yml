@@ -179,6 +179,11 @@ jobs:
           fi
           ls -la "$F"
 
+          # The files some devices fetch over Wi-Fi from site/packs/ (the "packs" pre-release).
+          mkdir -p site/packs
+          gh release download packs --repo "$GITHUB_REPOSITORY" --dir site/packs --clobber || echo "no packs"
+          ls -la site/packs
+
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:
