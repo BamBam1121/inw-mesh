@@ -6,9 +6,10 @@
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
 #include "board_pins.h"
+#include "bus_panel.h"
 
 class LGFX : public lgfx::LGFX_Device {
-    lgfx::Panel_ST7796 _panel;
+    BusPanel           _panel;
     lgfx::Bus_SPI      _bus;
 
 public:

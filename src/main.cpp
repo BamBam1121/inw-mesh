@@ -1824,17 +1824,6 @@ static void usbCommands() {
 constexpr int BOOT_STEPS = 12;
 static int s_bootStep = 0, s_bootErrY = 196;
 
-// The panel shares its SPI bus with the SD card and the radio, and the boot
-// animation draws from its own task while setup() is busy restoring from SD or
-// starting the radio. The SD and radio drivers hold this SPIClass's transaction
-// lock for every exchange, so taking the same lock around each boot-screen draw
-// keeps a frame from ever landing in the middle of an SD write. Only display
-// calls go inside one: anything that itself uses inw_spi would deadlock.
-struct BootBusLock {
-  BootBusLock()  { inw_spi.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0)); }
-  ~BootBusLock() { inw_spi.endTransaction(); }
-};
-
 // A small mesh: five nodes, each linked to its neighbours. While booting, a
 // packet hops round the outer ring so a slow step never looks like a freeze.
 static const int16_t LOGO_NX[] = {88, 128, 156, 112, 70}, LOGO_NY[] = {58, 44, 90, 126, 108};
@@ -1878,12 +1867,12 @@ static void bootAnimTask(void*) {
     while (s_animRun) {
       spr.fillScreen(theme.bg);
       drawLogoMark(spr, -LOGO_X, -LOGO_Y, millis() - t0, true);
-      { BootBusLock lock; spr.pushSprite(&display, LOGO_X, LOGO_Y); }
+      spr.pushSprite(&display, LOGO_X, LOGO_Y);
       vTaskDelay(pdMS_TO_TICKS(40));
     }
     spr.fillScreen(theme.bg);                            // leave the still mark behind
     drawLogoMark(spr, -LOGO_X, -LOGO_Y, 0, false);
-    { BootBusLock lock; spr.pushSprite(&display, LOGO_X, LOGO_Y); }
+    spr.pushSprite(&display, LOGO_X, LOGO_Y);
     spr.deleteSprite();
   }
   xSemaphoreGive(s_animDone);
@@ -2065,7 +2054,6 @@ static void bootStep(const char* what, bool ok, const char* detail = nullptr) {
   // Native USB re-enumerates during a reset, so the early lines above are lost to
   // anyone watching from a PC. Keep them and print the lot once at the end.
   if (s_bootStep <= BOOT_STEPS) { s_stepName[s_bootStep - 1] = what; s_stepMs[s_bootStep - 1] = took; }
-  BootBusLock lock;
   display.fillRect(91, 185, 298 * s_bootStep / BOOT_STEPS, 3, theme.green);
   if (ok || s_bootErrY > 210) return;
   display.setFont(&fonts::Font2);
@@ -2077,7 +2065,6 @@ static void bootStep(const char* what, bool ok, const char* detail = nullptr) {
 }
 
 static void bootNote(const char* msg) {      // a long step the user should know about
-  BootBusLock lock;
   display.setFont(&fonts::Font2);
   display.fillRect(0, 194, L::W, 28, theme.bg);
   display.setTextColor(theme.amber, theme.bg);
@@ -2215,7 +2202,6 @@ void setup() {
     // First boot on this partition table: the store has to be formatted once.
     bootNote("first start: preparing storage, this takes a few minutes");
     fsOk = SPIFFS.begin(true, "/spiffs", 10, storeLabel);
-    BootBusLock lock;
     display.fillRect(0, 194, L::W, 28, theme.bg);
   }
   bootStep("storage", fsOk);
