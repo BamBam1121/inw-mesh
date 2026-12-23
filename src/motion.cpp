@@ -22,6 +22,8 @@ SensorBHI260AP imu;
 bool loaded = false, failed = false, streaming = false;
 uint8_t sensorId = 0;                   // the accelerometer this image offers
 uint8_t kicks = 0;                      // restarts after it went quiet
+uint8_t retries = 0;                    // looked for again since it last gave a sample: ever rarer
+uint32_t retryAt = 0;
 uint32_t kickedAt = 0;
 // Screen-off saving pauses all motion sampling: walking must never keep the
 // host awake. The loaded sensor firmware stays resident for a short alert read.
@@ -111,7 +113,7 @@ void sample(const Vec& a) {
   }
   if (now - lastSample > 3000) movedAt = now;    // after a gap, count stillness afresh
   lastSample = now;
-  kicks = 0;
+  kicks = retries = 0;
   if (!primed) { primed = true; lp = a; anchor = base = unit(a); movedAt = now; ringN = ringAt = 0; }
   lp = {lp.x + 0.3f * (a.x - lp.x), lp.y + 0.3f * (a.y - lp.y), lp.z + 0.3f * (a.z - lp.z)};
   const Vec d = {a.x - lp.x, a.y - lp.y, a.z - lp.z};
@@ -258,7 +260,7 @@ bool load() {
     Wire.beginTransmission(a);
     if (Wire.endTransmission() == 0) { addr = a; break; }
   }
-  if (!addr) { failed = true; logs.add(LOG_WARN, "motion sensor not found"); return false; }
+  if (!addr) { failed = true; if (!retries) logs.add(LOG_WARN, "motion sensor not found"); return false; }
   imu.setPins(-1);
   imu.setFirmware(bosch_firmware_image, bosch_firmware_size, bosch_firmware_type);
   imu.setBootFromFlash(false);
@@ -288,7 +290,8 @@ void loadTurn() {                       // from the loop: the task's next few ms
   loading = false;
   if (ownDelay && imu.getDev()) imu.getDev()->hif.delay_us = ownDelay;
   ownDelay = nullptr;
-  if (!loadedOk) {                      // once more, in one go, before calling the sensor broken
+  if (!loadedOk && retries) loadDone(false);   // not in one go this time: someone may be using the pager
+  else if (!loadedOk) {                 // once more, in one go, before calling the sensor broken
     triedTurns = true;
     logs.add(LOG_WARN, "motion sensor: loading again (%s)", imu.getError());
   } else loadDone(true);
@@ -348,13 +351,15 @@ bool pauseSampling() {
   return true;
 }
 
+// (The man-down alarm keeps its sampling and timing in the battery saver.)
+bool wanted() { return saverOn ? manMin != 0 : (raiseOn || holdOn || quietOn || manMin); }
+
 void apply() {
   if (loading) return;                  // loadTurn() comes back here when it's done
   screenPaused = false;
   pauseFailed = false;
   pauseStatus = "normal polling";
-  // Preserve the existing man-down alarm's sampling and timing.
-  const bool want = saverOn ? manMin != 0 : (raiseOn || holdOn || quietOn || manMin);
+  const bool want = wanted();
   if (want && !loaded && !failed) load();
   stream(want);
   if (!want) pauseStatus = "off";
@@ -403,6 +408,16 @@ void tick(bool screenOff) {
     screenPaused = false;
     stream(true);
     pauseStatus = failed ? "accelerometer resume failed" : "normal polling";
+  }
+  // Silent for good, or never found: its firmware is loaded once more, as one that has started
+  // over has lost it. After a minute, two more, four... an hour.
+  if ((failed || (streaming && kicks >= 3)) && wanted() && millis() - retryAt >= min<uint32_t>(3600000UL, 60000UL << min<int>(retries, 6))) {
+    retryAt = millis();
+    if (retries < 255) retries++;
+    if (streaming) { imu.removeResultEvent(sensorId, onAccel); streaming = false; }
+    loaded = failed = triedTurns = false;
+    apply();
+    return;
   }
   if (!streaming) return;
   static uint32_t polled = 0;

@@ -44,7 +44,8 @@ inline void vTaskDelete(void*) {}
 ''',
 'Wire.h': r'''#pragma once
 #include <cstdint>
-class TwoWire { public: void beginTransmission(uint8_t) {} int endTransmission() { return 0; }
+inline bool wireGone=false; inline int wireAsked=0;
+class TwoWire { public: void beginTransmission(uint8_t) {} int endTransmission() { ++wireAsked; return wireGone?2:0; }
 uint32_t clock=400000; uint32_t getClock() { return clock; } void setClock(uint32_t c) { clock=c; } };
 inline TwoWire Wire;
 ''',
@@ -82,6 +83,7 @@ inline bhy2_data_xyz pose{0,0,4096};
 inline void bhy2_parse_xyz(const uint8_t* p,bhy2_data_xyz* v) { std::memcpy(v,p,sizeof(*v)); }
 inline bool tiltSupported=true,sigSupported=true,rejectEvents=false,rejectStop=false,rejectResume=false,stuckIrq=false;
 inline bool deliverSamples=true;
+inline bool startedOver=false, dead=false;   // lost its firmware: nothing comes until it is loaded again
 inline bool restartArtifacts=false;
 inline bool staleBurst=false;
 inline bhy2_data_xyz stalePose{0,0,4096};
@@ -115,6 +117,8 @@ public:
     for (uint32_t i=0;i<1800;++i) { assert(w.clock==1000000); fakeNow+=1; if (progress) progress(i,1800,nullptr); }
     dev.hif.delay_us(50000,nullptr);
     assert(w.clock==1000000);
+    if (dead) return false;
+    startedOver=false;
     return loadsToFail ? (--loadsToFail,false) : true;
   }
   const char* getError() { return "simulated"; }
@@ -150,7 +154,7 @@ public:
       for(int i=0;i<3;++i)
         callbacks[4](4,reinterpret_cast<const uint8_t*>(&stalePose),sizeof(stalePose),nullptr,nullptr);
     }
-    if (deliverSamples && rates[4]>0 && callbacks[4] && millis()-lastRaw>=40) {
+    if (deliverSamples && !startedOver && rates[4]>0 && callbacks[4] && millis()-lastRaw>=40) {
       // A restart may need >180 ms and produce invalid initial readings.
       if (restartArtifacts && starts>=4 && millis()-rawStarted<240) return;
       lastRaw=millis();
@@ -168,6 +172,7 @@ public:
 #include <logstore.h>
 #include "motion.h"
 LogStore logs;
+namespace crashnote { void ending() {} }
 namespace power {
   bool light=true,cpu=true;
   bool saver() { return false; }
@@ -183,8 +188,17 @@ int main(int argc,char** argv) {
   if (scenario=="load-no-task") noTask=true;
   if (scenario=="load-again") loadsToFail=1;
   if (scenario=="load-broken") loadsToFail=2;
+  wireGone=scenario=="absent";
   const uint32_t t0=millis();
   motion::begin();
+  if (wireGone) {                           // not there at the start, found later
+    assert(loads==0 && !std::strcmp(motion::state(),"not responding"));
+    wireAsked=0; frames(15000,false);       // ten minutes
+    assert(loads==0 && wireAsked>=2 && wireAsked<=10);
+    wireGone=false; frames(15000,false);
+    assert(loads==1 && rates[4]==25 && motion::running());
+    return 0;
+  }
   if (noTask) {                             // in one go, as it always was
     assert(millis()-t0>=1800 && rates[4]==25 && Wire.clock==400000 && loads==1);
     return 0;
@@ -207,6 +221,19 @@ int main(int argc,char** argv) {
   assert(loads==(scenario=="load-again" ? 2 : 1));
   if (scenario=="load-again") return 0;
   assert(rates[4]==25);
+  if (scenario=="started-over") {           // it lost its firmware while running: loaded again, in turns
+    frames(1500,false); assert(motion::running() && loads==1);
+    startedOver=true;
+    for (int i=0;i<3000;++i) { const uint32_t t=millis(); frames(1,false); assert(millis()-t<=50); }
+    assert(loads==2 && motion::running() && rates[4]==25);
+    // Broken for a day: tried ever more rarely, never in one go.
+    startedOver=dead=true; loads=0;
+    for (int i=0;i<2160000;++i) { const uint32_t t=millis(); frames(1,false); assert(millis()-t<=100); }
+    assert(loads>=5 && loads<=32 && !motion::running());
+    dead=false; for (int i=0;i<100000;++i) frames(1,false);
+    assert(motion::running());
+    return 0;
+  }
   motion::tick(true);
   if (scenario=="stop") {
     assert(motion::needsFastPolling() && rates[4]==25);
@@ -311,6 +338,6 @@ with tempfile.TemporaryDirectory(prefix='motion-sleep-test-') as directory:
     subprocess.run(['g++','-std=c++17','-Wall','-Wextra','-Werror',
                     f'-I{temp}',f'-I{ROOT / "src"}',str(temp/'motion.cpp'),
                     str(temp/'motion_test.cpp'),'-pthread','-o',str(binary)],check=True)
-    for scenario in ('normal','stop','turn-after-sleep','load-no-task','load-again','load-broken','load-off'):
+    for scenario in ('normal','stop','turn-after-sleep','load-no-task','load-again','load-broken','load-off','absent','started-over'):
         subprocess.run([str(binary),scenario],check=True)
         print(f'Motion sleep {scenario}: passed')

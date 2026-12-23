@@ -28,19 +28,42 @@ public:
 
     void pinMode(uint8_t pin, uint8_t mode) {
         if (!_ok || pin > 15) return;
+        xSemaphoreTake(_lock(), portMAX_DELAY);
         _setBit(_cfg, pin, mode == INPUT);
         _write(pin < 8 ? REG_CONFIG0 : REG_CONFIG1, pin < 8 ? _cfg[0] : _cfg[1]);
+        xSemaphoreGive(_lock());
     }
 
     void digitalWrite(uint8_t pin, uint8_t level) {
         if (!_ok || pin > 15) return;
         // The tune task switches the amp while the loop switches GPS or NFC: without a
         // lock one could write back the other pin as it was.
-        static SemaphoreHandle_t mx = xSemaphoreCreateMutex();
-        xSemaphoreTake(mx, portMAX_DELAY);
+        xSemaphoreTake(_lock(), portMAX_DELAY);
         _setBit(_out, pin, level == HIGH);
         _write(pin < 8 ? REG_OUTPUT0 : REG_OUTPUT1, pin < 8 ? _out[0] : _out[1]);
-        xSemaphoreGive(mx);
+        xSemaphoreGive(_lock());
+    }
+
+    // Is it as we left it? One that has started over has every pin an input, and every rail
+    // behind it is off: the radio, the keyboard, the card, the GPS. Then all of it is put back
+    // (STARTED_OVER). So is what a write that failed left undone.
+    enum Check { FINE, SILENT, STARTED_OVER };
+    Check check() {
+        if (!_w) return SILENT;
+        xSemaphoreTake(_lock(), portMAX_DELAY);
+        uint8_t out[2], cfg[2];
+        Check c = SILENT;
+        if (_read(REG_OUTPUT0, out) && _read(REG_CONFIG0, cfg)) {
+            c = FINE;
+            if (_ok && (memcmp(out, _out, 2) || memcmp(cfg, _cfg, 2))) {
+                // The levels first, so that no rail goes the wrong way for a moment.
+                const bool all = _write(REG_OUTPUT0, _out[0]) && _write(REG_OUTPUT1, _out[1]) &&
+                                 _write(REG_CONFIG0, _cfg[0]) && _write(REG_CONFIG1, _cfg[1]);
+                c = !all ? SILENT : cfg[0] == 0xFF && cfg[1] == 0xFF ? STARTED_OVER : FINE;
+            }
+        }
+        xSemaphoreGive(_lock());
+        return c;
     }
 
     // The chip's own output and direction registers, both ports (diagnostics).
@@ -66,6 +89,8 @@ private:
         REG_INPUT0 = 0x00, REG_OUTPUT0 = 0x02, REG_CONFIG0 = 0x06, REG_CONFIG1 = 0x07,
         REG_OUTPUT1 = 0x03,
     };
+
+    static SemaphoreHandle_t _lock() { static SemaphoreHandle_t mx = xSemaphoreCreateMutex(); return mx; }
 
     static void _setBit(uint8_t* pair, uint8_t pin, bool set) {
         const uint8_t mask = 1u << (pin % 8);

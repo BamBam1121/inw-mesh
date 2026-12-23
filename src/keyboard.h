@@ -35,14 +35,29 @@ public:
         _write(REG_CFG, CFG_KE_IEN);
         _write(REG_INT_STAT, 0x0F);                        // write 1 to clear
         _ok = true;
+        _misses = 0; _checkedAt = millis();
         return true;
     }
 
     // Pops one event from the chip's FIFO. Returns false when it is empty.
+    // Not there at the start, or silent for half a second: looked for once a second, as each
+    // time costs a stuck bus's time limit. One that has started over meanwhile answers as
+    // before but watches no keys, so its set-up is looked at every two seconds.
     // A key event is waiting (nothing taken off the queue).
     bool pending() { return _ok && (_read(REG_KEY_LCK_EC) & 0x0F) != 0; }
     bool read(KeyEvent& ev) {
-        const uint8_t waiting = _ok ? _read(REG_KEY_LCK_EC) & 0x0F : 0;
+        const uint32_t now = millis();
+        if (!_ok) {
+            if (!_w || now - _checkedAt < 1000) return false;
+            _checkedAt = now;
+            if (!begin(*_w)) return false;
+        } else if (now - _checkedAt >= 2000) {
+            _checkedAt = now;
+            const uint8_t rows = _read(REG_KP_GPIO1);
+            if (!_misses && rows != (uint8_t)((1u << KB_MATRIX_ROWS) - 1)) { _letGo(); begin(*_w); }
+        }
+        const uint8_t waiting = _read(REG_KEY_LCK_EC) & 0x0F;
+        if (_misses >= 8 && now - _missedAt >= 500) { _ok = false; _checkedAt = now; _letGo(); return false; }
         if (!waiting) return false;
         if (waiting >= FIFO) _down = 0;                    // full: a release may have been lost, and he must not walk for ever
 
@@ -116,10 +131,16 @@ private:
     uint8_t _read(uint8_t reg) {
         _w->beginTransmission(ADDR);
         _w->write(reg);
-        if (_w->endTransmission(false) != 0) return 0;
-        if (_w->requestFrom(ADDR, (uint8_t)1) != 1) return 0;
+        if (_w->endTransmission(false) != 0 || _w->requestFrom(ADDR, (uint8_t)1) != 1) {
+            if (!_misses) _missedAt = millis();
+            if (_misses < 255) _misses++;
+            return 0;
+        }
+        _misses = 0;
         return (uint8_t)_w->read();
     }
+    // Nothing tells of the releases any more: a key held then must not stay down for ever.
+    void _letGo() { _down = 0; _symbol = _back = false; }
 
     TwoWire* _w = nullptr;
     uint64_t _down = 0;                                    // the keys down, a bit each
@@ -127,4 +148,6 @@ private:
     bool     _symbol = false;
     bool     _caps = false;
     bool     _back = false;
+    uint8_t  _misses = 0;                                  // in a row without an answer
+    uint32_t _missedAt = 0, _checkedAt = 0;                // the first of them; when it was last looked for or checked
 };

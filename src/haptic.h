@@ -16,9 +16,13 @@ public:
     _w = &w;
     _w->beginTransmission(ADDR_DRV2605_HAPT);
     _ok = _w->endTransmission() == 0;
+    _lost = false;
     if (_ok) apply();
     return _ok;
   }
+  // Now and then, from the loop: not there at the start, or something it was told didn't
+  // arrive. Set up from the beginning, as one that has started over knows none of it.
+  void look() { if (_w && (!_ok || _lost)) begin(*_w); }
   bool ok() const { return _ok; }
   bool standby() const { return _standby; }
 
@@ -125,7 +129,9 @@ private:
   bool write(uint8_t reg, uint8_t v) {
     _w->beginTransmission(ADDR_DRV2605_HAPT);
     _w->write(reg); _w->write(v);
-    return _w->endTransmission() == 0;
+    const bool sent = _w->endTransmission() == 0;
+    if (!sent) _lost = true;
+    return sent;
   }
   uint8_t read(uint8_t reg) {
     _w->beginTransmission(ADDR_DRV2605_HAPT);
@@ -136,7 +142,7 @@ private:
   }
 
   TwoWire* _w = nullptr;
-  bool     _ok = false, _standby = false;
+  bool     _ok = false, _standby = false, _lost = false;
   uint32_t _lastIdleCheck = 0;
   uint8_t  _mode = 5, _effect = 14, _odClamp = 0xFF;
   uint32_t _lastTick = 0;

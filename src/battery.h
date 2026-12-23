@@ -86,6 +86,14 @@ public:
         return !_last || elapsed >= intervalMs ? 0 : intervalMs - elapsed;
     }
     bool tick(uint32_t now, uint32_t intervalMs = REFRESH_MS) {
+        // Not there at the start: looked for again. (Its capacity is seen to at the next start:
+        // changing that can take seconds.)
+        if (!_gauge && _w && now - _lookedAt >= 30000) {
+            _lookedAt = now;
+            _w->beginTransmission(ADDR_BQ27220_GAUGE);
+            _gauge = _w->endTransmission() == 0;
+            if (_gauge) setupCharger();
+        }
         if (!_gauge || (now - _last < intervalMs && _last)) return false;
         // The original model advances every 5 s. Run its math (not I2C reads)
         // once per elapsed model tick, so a 30 s reading advances six ticks.
@@ -449,5 +457,5 @@ private:
     bool     _mahKnown = false, _ccValid = false;
     uint16_t _ccLast = 0;
     int      _restMv = 0;
-    uint32_t _last = 0, _lastDump = 0, _modelRemainder = 0;
+    uint32_t _last = 0, _lastDump = 0, _modelRemainder = 0, _lookedAt = 0;
 };

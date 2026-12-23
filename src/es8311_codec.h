@@ -43,6 +43,9 @@ public:
   // what has been played itself: clear false).
   bool start(int bufs = QUEUE_BUFS, int len = QUEUE_LEN, bool clear = true) {
     if (!_ok) return false;
+    // Two registers nothing here changes: without them it has started over since, and what
+    // begin() told it once is gone.
+    if (rd(0x1B) != 0x0A || rd(0x1C) != 0x6A) begin(*_w);
     i2s_config_t cfg = {};
     cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
     cfg.sample_rate = SAMPLE_RATE;

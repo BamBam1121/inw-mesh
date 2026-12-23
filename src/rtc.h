@@ -23,8 +23,9 @@ public:
     bool ok() const { return _ok; }
     bool valid() const { return _ok && !_oscStopped; }
 
+    // Not there at the start: asked again when there is something to say to it.
     bool read(RtcTime& t) {
-        if (!_ok) return false;
+        if (!_ok && !(_w && begin(*_w))) return false;
         _w->beginTransmission(ADDR_RTC_PCF85063);
         _w->write(REG_SECONDS);
         if (_w->endTransmission(false) != 0) return false;
@@ -44,7 +45,7 @@ public:
 
     // Called on the first GPS fix. Satellites carry better time than a coin cell.
     bool set(const RtcTime& t) {
-        if (!_ok) return false;
+        if (!_ok && !(_w && begin(*_w))) return false;
         _w->beginTransmission(ADDR_RTC_PCF85063);
         _w->write(REG_SECONDS);
         _w->write(toBcd(t.second));              // writing clears the stop flag
