@@ -2165,7 +2165,7 @@ static void safeModeRun() {
     if (full) history.tidyTick(false);
     KeyEvent ev;
     bool go = false;
-    while (nextKey(ev)) if (ev.ch == '\n') go = true;
+    while (nextKey(ev)) if (ev.pressed && ev.ch == '\n') go = true;   // the pager sends releases too
     if (rotary.takePress()) go = true;
     rotary.takeDetents();
     if (go) {
