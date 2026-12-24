@@ -32,6 +32,7 @@
 #include <SD.h>
 #include <time.h>
 #include "board_pins.h"
+#include "bootguard.h"
 #include "crashnote.h"
 #include "quietspell.h"
 #include "display_config.h"
@@ -2100,6 +2101,88 @@ static void bootNote(const char* msg) {      // a long step the user should know
   display.drawString(msg, (L::W - display.textWidth(msg)) / 2, 198);
 }
 
+// ---- safe mode (bootguard.h) -------------------------------------------------------------------------
+// Crashed four times in a row with no older firmware to go back to. Only the radio, the messages
+// (on screen and to the phone app) and the update over Wi-Fi: no boot animation, themes, games,
+// menus or card tidying, and the store is never formatted. Does not return.
+static void safeModeDraw(bool fsOk, const char* note) {
+  display.fillScreen(theme.bg);
+  display.setFont(&fonts::Font2);
+  display.setTextDatum(textdatum_t::top_left);
+  int y = 4;
+  auto line = [&](const char* t, uint16_t c) { display.setTextColor(c, theme.bg); display.drawString(t, 4, y); y += 18; };
+  line("SAFE MODE  " FW_VERSION, theme.amber);
+  line("Kept crashing while starting.", theme.txt);
+  line(!fsOk ? "storage will not open: radio off" : s_radioOk ? "radio on: the phone app works" : "radio not responding", theme.txt);
+  line(wifi::connected() ? wifi::statusText() : wifi::savedCount() ? "wi-fi: joining..." : "no saved wi-fi: update over USB", theme.dim);
+  line("Press the wheel to update over Wi-Fi", theme.green);
+  line(note, theme.amber);
+  uint16_t n = 0;
+  const History::Chat* c = fsOk ? history.chats(n) : nullptr;
+  for (uint16_t i = 0; c && i < n && y + 18 <= display.height(); i++) {
+    char m[64];
+    snprintf(m, sizeof(m), "%s: %s", c[i].last->sender, c[i].last->text);
+    line(m, theme.txt);
+  }
+}
+
+static void safeModeRun() {
+  Serial.println("[bootguard] safe mode");
+  backlight.begin(PIN_TFT_BL, 12);
+  keyboard.begin(Wire);
+  battery.begin(Wire);
+  battRestore();                     // the update's restart saves it: not from nothing
+  battery.tick(millis());
+  if (rtc.begin(Wire)) {
+    RtcTime rt;
+    if (rtc.read(rt) && rt.year >= 2025) rtc_clock.setQuiet(epochFrom(rt.year, rt.month, rt.day, rt.hour, rt.minute, rt.second));
+  }
+  rtc_clock.onSet = writeHardwareRtc;
+  const bool ownStore = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "squatch") != nullptr;
+  bool fsOk = SPIFFS.begin(false, "/spiffs", 10, ownStore ? "squatch" : nullptr);
+  board.battReader = [] { return battery.millivolts(); };
+  // The update's restart saves the settings: not defaults over a copy, if NVS came up empty.
+  if (fsOk && !ui_settings.cameFromNvs()) ui_settings.restoreIfWiped(false);
+  if (fsOk) {
+    history.begin();
+    regions::begin();
+    s_radioOk = nodeBegin();
+  }
+  wifi::begin();
+  wifi::setEnabled(true);
+  nav.begin(&display, &theme);        // the update's progress bar draws through it
+  crashnote::running();
+
+  char note[64] = "";
+  uint32_t drawnAt = 0;
+  for (;;) {
+    bootguard::tick();
+    if (s_radioOk) nodeLoop();
+    wifi::tick();
+    inwStoreTick();
+    history.tidyTick(false);
+    KeyEvent ev;
+    while (nextKey(ev)) {}
+    bool go = rotary.takePress();
+    rotary.takeDetents();
+    if (go) {
+      safeModeDraw(fsOk, "checking for an update...");
+      ota::Info info = ota::check();
+      if (!info.ok) strlcpy(note, info.error, sizeof(note));
+      else {
+        info.newer = true;            // the same version again is a repair too
+        strlcpy(note, ota::install(info), sizeof(note));
+      }
+      drawnAt = 0;
+    }
+    if (!drawnAt || millis() - drawnAt > 5000) {
+      safeModeDraw(fsOk, note);
+      drawnAt = millis() | 1;
+    }
+    delay(10);
+  }
+}
+
 void setup() {
   // Backlight dark until the panel is set up and drawn on (backlight.begin() after the
   // boot logo). GPIO42 is also the chip's JTAG MTMS pin and isn't driven by anything
@@ -2108,6 +2191,7 @@ void setup() {
   pinMode(PIN_TFT_BL, OUTPUT);
   digitalWrite(PIN_TFT_BL, LOW);
   clearForceDownloadBoot();     // first thing: one trip into flash mode stays one trip
+  bootguard::check();           // before anything that could crash (bootguard.h)
   s_bootT0 = millis();
   Serial.begin(115200);
   delay(150);
@@ -2124,8 +2208,10 @@ void setup() {
   }
   ui_settings.load();
   const bool ecoOk = power::initEco();
-  themes::load();
-  if (!themes::valid(ui_settings.themeId)) ui_settings.themeId = 0;   // one of the owner's that is no longer here
+  if (!bootguard::safe()) {
+    themes::load();
+    if (!themes::valid(ui_settings.themeId)) ui_settings.themeId = 0;   // one of the owner's that is no longer here
+  }
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
   pinMode(PIN_BUTTON, INPUT_PULLUP);
@@ -2155,6 +2241,13 @@ void setup() {
   // later begin() is a no-op, so the bus ends up set exactly as before, only safely.
   inw_spi.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI, -1);
   display.setRotation(TFT_ROTATION);
+  if (bootguard::safe()) {
+    const uint8_t chosen = ui_settings.themeId;
+    ui_settings.themeId = 0;                   // the plain one, and the choice stays as it was
+    app::applyTheme();
+    ui_settings.themeId = chosen;
+    safeModeRun();
+  }
   app::applyTheme();
   if (digitalRead(PIN_BUTTON) == LOW) {        // BOOT held: hardware self test
     backlight.begin(PIN_TFT_BL, 12);
@@ -2628,6 +2721,7 @@ static void autoAdvertTick() {
 }
 
 void loop() {
+  bootguard::tick();
   power::sleepDiagnosticPhase(power::SleepReason::Input, dimmer.asleep());
   // Anything that holds the loop long enough to feel like a freeze gets logged
   // with where the time went.
