@@ -2113,7 +2113,7 @@ static void safeModeDraw(bool fsOk, const char* note) {
   auto line = [&](const char* t, uint16_t c) { display.setTextColor(c, theme.bg); display.drawString(t, 4, y); y += 18; };
   line("SAFE MODE  " FW_VERSION, theme.amber);
   line("Kept crashing while starting.", theme.txt);
-  line(!fsOk ? "storage will not open: radio off" : s_radioOk ? "radio on: the phone app works" : "radio not responding", theme.txt);
+  line(!fsOk ? (bootguard::bare() ? "radio and messages left off" : "storage will not open: radio off") : s_radioOk ? "radio on: the phone app works" : "radio not responding", theme.txt);
   line(wifi::connected() ? wifi::statusText() : wifi::savedCount() ? "wi-fi: joining..." : "no saved wi-fi: update over USB", theme.dim);
   line("Press the wheel or Enter to update over Wi-Fi", theme.green);
   line(note, theme.amber);
@@ -2143,7 +2143,8 @@ static void safeModeRun() {
   board.battReader = [] { return battery.millivolts(); };
   // The update's restart saves the settings: not defaults over a copy, if NVS came up empty.
   if (fsOk && !ui_settings.cameFromNvs()) ui_settings.restoreIfWiped(false);
-  if (fsOk) {
+  const bool full = fsOk && !bootguard::bare();   // bare: history or the radio is what crashes
+  if (full) {
     history.begin();
     regions::begin();
     s_radioOk = nodeBegin();
@@ -2161,14 +2162,14 @@ static void safeModeRun() {
     if (s_radioOk) nodeLoop();
     wifi::tick();
     inwStoreTick();
-    history.tidyTick(false);
+    if (full) history.tidyTick(false);
     KeyEvent ev;
     bool go = false;
     while (nextKey(ev)) if (ev.ch == '\n') go = true;
     if (rotary.takePress()) go = true;
     rotary.takeDetents();
     if (go) {
-      safeModeDraw(fsOk, "checking for an update...");
+      safeModeDraw(full, "checking for an update...");
       ota::Info info = ota::check();
       if (!info.ok) strlcpy(note, info.error, sizeof(note));
       else if (!replaceOk && ota::replacesOther()) {
@@ -2181,7 +2182,7 @@ static void safeModeRun() {
       drawnAt = 0;
     }
     if (!drawnAt || millis() - drawnAt > 5000) {
-      safeModeDraw(fsOk, note);
+      safeModeDraw(full, note);
       drawnAt = millis() | 1;
     }
     delay(10);

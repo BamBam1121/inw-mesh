@@ -7,5 +7,6 @@
 namespace bootguard {
   void check();     // first thing in setup(); restarts by itself to go back
   bool safe();      // this start is the safe mode
+  bool bare();      // the safe mode itself crashed: no messages, no radio, just the update
   void tick();      // from loop: after a minute of running, the count starts over
 }

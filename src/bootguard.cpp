@@ -18,6 +18,7 @@ static constexpr uint32_t STABLE_MS = 60000;
 struct Count { uint32_t magic, build, n, check; };
 RTC_NOINIT_ATTR static Count s_c;
 static bool s_safe = false;
+static bool s_bare = false;
 
 static uint32_t buildId() {
   uint32_t id = 0;
@@ -96,14 +97,16 @@ void check() {
   const esp_reset_reason_t rr = esp_reset_reason();
   const bool crashed = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
   if (rr == ESP_RST_BROWNOUT) return;            // neither counts nor forgives
-  const uint32_t n = crashed ? min(count() + 1, LIMIT) : 0;
+  const uint32_t n = crashed ? min(count() + 1, LIMIT + 1) : 0;
   put(n);
   if (n < LIMIT) return;
   goBack();
   s_safe = true;
+  s_bare = n > LIMIT;
 }
 
 bool safe() { return s_safe; }
+bool bare() { return s_bare; }
 
 void tick() {
   static uint32_t since = 0;
