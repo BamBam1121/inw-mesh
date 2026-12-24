@@ -33,6 +33,7 @@
 #include <time.h>
 #include "board_pins.h"
 #include "bootguard.h"
+#include "safe_off.h"
 #include "crashnote.h"
 #include "quietspell.h"
 #include "display_config.h"
@@ -2116,6 +2117,7 @@ static void safeModeDraw(bool fsOk, const char* note) {
   line(!fsOk ? (bootguard::bare() ? "radio and messages left off" : "storage will not open: radio off") : s_radioOk ? "radio on: the phone app works" : "radio not responding", theme.txt);
   line(wifi::connected() ? wifi::statusText() : wifi::savedCount() ? "wi-fi: joining..." : "no saved wi-fi: update over USB", theme.dim);
   line("Press the wheel or Enter to update over Wi-Fi", theme.green);
+  line("Turns itself off after 30 minutes unused", theme.dim);
   line(note, theme.amber);
   uint16_t n = 0;
   const History::Chat* c = fsOk ? history.chats(n) : nullptr;
@@ -2124,6 +2126,44 @@ static void safeModeDraw(bool fsOk, const char* note) {
     snprintf(m, sizeof(m), "%s: %s", c[i].last->sender, c[i].last->text);
     line(m, theme.txt);
   }
+}
+
+// Off, from safe mode (safe_off.h). Nothing of the normal way out (the goodbye
+// animation, themes) is used: it may be what is crashing.
+static void safeModeOff(SafeOff::Why why) {
+  const bool flat = why == SafeOff::FLAT;
+  Serial.printf("[bootguard] safe mode off: %s\n", flat ? "battery empty" : "not used");
+  display.fillScreen(theme.bg);
+  display.setFont(&fonts::Font2);
+  display.setTextDatum(textdatum_t::top_left);
+  display.setTextColor(theme.amber, theme.bg);
+  display.drawString(flat ? "Battery empty: turning off" : "Not used for 30 minutes: turning off", 4, 4);
+  display.setTextColor(theme.txt, theme.bg);
+  display.drawString(flat ? "Plug it in to charge; PWR turns it on" : "PWR or the side button turns it on", 4, 22);
+  delay(5000);
+  if (g_node) {
+    if (g_node->hasPendingWork()) g_node->saveContactsNow();
+    g_node->savePrefsNow();
+  }
+  inwStoreFlush(flat ? 10000 : 45000);
+  battSave(true);
+  Serial.flush();
+  if (s_radioOk) radio_driver.powerOff();
+  keyboard.setBacklight(0);
+  display.sleep();
+  backlight.setLevel(0);
+  for (int i = 0; i < 3 && !battery.shipMode(); i++) delay(20);
+  delay(3000);
+  // Still on (USB went in at the last moment, or the charger didn't take it): the
+  // rails off, the backlight held dark, and sleep. The side button wakes it.
+  for (uint8_t pin : { EXP_LORA_EN, EXP_GPS_EN, EXP_NFC_EN, EXP_SD_EN, EXP_KB_EN, EXP_GPIO_EN, EXP_DRV_EN, EXP_AMP_EN })
+    expander.digitalWrite(pin, LOW);
+  pinMode(PIN_TFT_BL, OUTPUT);
+  digitalWrite(PIN_TFT_BL, LOW);
+  gpio_hold_en((gpio_num_t)PIN_TFT_BL);
+  gpio_deep_sleep_hold_en();
+  esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
+  esp_deep_sleep_start();
 }
 
 static void safeModeRun() {
@@ -2157,6 +2197,10 @@ static void safeModeRun() {
   char note[64] = "";
   uint32_t drawnAt = 0;
   bool replaceOk = false;             // told what the update would overwrite, and pressed again
+  SafeOff off;
+  off.used(millis());
+  bool sideWas = true;                // held since the start is not a press
+  uint32_t vbusAt = 0;
   for (;;) {
     bootguard::tick();
     if (s_radioOk) nodeLoop();
@@ -2164,10 +2208,23 @@ static void safeModeRun() {
     inwStoreTick();
     if (full) history.tidyTick(false);
     KeyEvent ev;
-    bool go = false;
-    while (nextKey(ev)) if (ev.pressed && ev.ch == '\n') go = true;   // the pager sends releases too
+    bool go = false, used = false;
+    while (nextKey(ev)) {
+      used = true;
+      if (ev.pressed && ev.ch == '\n') go = true;   // the pager sends releases too
+    }
     if (rotary.takePress()) go = true;
-    rotary.takeDetents();
+    if (rotary.takeDetents()) used = true;
+    const bool side = digitalRead(PIN_BUTTON) == LOW;
+    if (side && !sideWas) used = true;
+    sideWas = side;
+    // Off when flat, or left alone (safe_off.h). A phone connected to it is using it.
+    battery.tick(millis());
+    if (millis() - vbusAt >= 1000) { vbusAt = millis(); battery.pollVbus(); }
+    if (go || used || bleConnected()) off.used(millis());
+    const bool flat = battery.hasReading() && SafeOff::flat(battery.millivolts(), battery.percent());
+    const SafeOff::Why why = off.tick(millis(), flat, battery.pluggedIn());
+    if (why != SafeOff::STAY) safeModeOff(why);
     if (go) {
       safeModeDraw(full, "checking for an update...");
       ota::Info info = ota::check();
@@ -2180,6 +2237,7 @@ static void safeModeRun() {
         strlcpy(note, ota::install(info), sizeof(note));
       }
       drawnAt = 0;
+      off.used(millis());
     }
     if (!drawnAt || millis() - drawnAt > 5000) {
       safeModeDraw(full, note);
@@ -2194,6 +2252,7 @@ void setup() {
   // boot logo). GPIO42 is also the chip's JTAG MTMS pin and isn't driven by anything
   // until then, so where it rests at power-on decides whether the light comes on over
   // a panel that hasn't been set up yet. Low long enough is also the AW9364's shutdown.
+  gpio_hold_dis((gpio_num_t)PIN_TFT_BL);       // held through safe mode's sleep (safeModeOff)
   pinMode(PIN_TFT_BL, OUTPUT);
   digitalWrite(PIN_TFT_BL, LOW);
   clearForceDownloadBoot();     // first thing: one trip into flash mode stays one trip
