@@ -2155,6 +2155,7 @@ static void safeModeRun() {
 
   char note[64] = "";
   uint32_t drawnAt = 0;
+  bool replaceOk = false;             // told what the update would overwrite, and pressed again
   for (;;) {
     bootguard::tick();
     if (s_radioOk) nodeLoop();
@@ -2170,7 +2171,10 @@ static void safeModeRun() {
       safeModeDraw(fsOk, "checking for an update...");
       ota::Info info = ota::check();
       if (!info.ok) strlcpy(note, info.error, sizeof(note));
-      else {
+      else if (!replaceOk && ota::replacesOther()) {
+        replaceOk = true;             // a multi-boot setup: not without being told
+        strlcpy(note, "replaces the other firmware: again to do it", sizeof(note));
+      } else {
         info.newer = true;            // the same version again is a repair too
         strlcpy(note, ota::install(info), sizeof(note));
       }
