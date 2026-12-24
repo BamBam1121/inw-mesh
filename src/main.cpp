@@ -2115,7 +2115,7 @@ static void safeModeDraw(bool fsOk, const char* note) {
   line("Kept crashing while starting.", theme.txt);
   line(!fsOk ? "storage will not open: radio off" : s_radioOk ? "radio on: the phone app works" : "radio not responding", theme.txt);
   line(wifi::connected() ? wifi::statusText() : wifi::savedCount() ? "wi-fi: joining..." : "no saved wi-fi: update over USB", theme.dim);
-  line("Press the wheel to update over Wi-Fi", theme.green);
+  line("Press the wheel or Enter to update over Wi-Fi", theme.green);
   line(note, theme.amber);
   uint16_t n = 0;
   const History::Chat* c = fsOk ? history.chats(n) : nullptr;
@@ -2162,8 +2162,9 @@ static void safeModeRun() {
     inwStoreTick();
     history.tidyTick(false);
     KeyEvent ev;
-    while (nextKey(ev)) {}
-    bool go = rotary.takePress();
+    bool go = false;
+    while (nextKey(ev)) if (ev.ch == '\n') go = true;
+    if (rotary.takePress()) go = true;
     rotary.takeDetents();
     if (go) {
       safeModeDraw(fsOk, "checking for an update...");
