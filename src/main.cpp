@@ -97,6 +97,20 @@ __attribute__((constructor(101))) static void backlightOffEarly() {
 LGFX          display;
 Theme         theme;
 static IoExpander expander;
+
+// The card slot's switch reads low with a card in. An expander that isn't there reads -1.
+bool sdCardInSlot() {
+  expander.pinMode(EXP_SD_DET, INPUT);
+  return expander.digitalRead(EXP_SD_DET) == 0;
+}
+void sdPowerCycle() {
+  pinMode(PIN_SD_CS, INPUT);             // not to feed the card through its select line
+  expander.digitalWrite(EXP_SD_EN, LOW);
+  delay(200);
+  expander.enableRail(EXP_SD_EN, 250);
+  pinMode(PIN_SD_CS, OUTPUT);
+  digitalWrite(PIN_SD_CS, HIGH);
+}
 static Backlight  backlight;
 IdleDimmer    dimmer;
 static Rotary rotary;

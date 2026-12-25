@@ -9,6 +9,8 @@
 #include <Arduino.h>
 
 bool sdMount();
+bool sdCardInSlot();     // the slot's own switch (main.cpp: it is on the expander)
+void sdPowerCycle();     // the slot's power off and on again (main.cpp)
 bool sdMounted();
 bool sdPutIn();                        // the same, but a card put in since is found: cheap with none in
 // A write to the mounted card failed: the card is let go and not tried again for

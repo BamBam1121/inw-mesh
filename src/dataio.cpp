@@ -50,6 +50,7 @@ static const char* JSON_PATH = "/meshcore-backup.json";
 // first, below the file system: does one answer, and does its first block lead to a FAT
 // volume? Only then is it mounted.
 static SdState s_state = SD_NONE;
+static uint32_t s_hz = 4000000;       // lower for a card that only answered slower (sdLook)
 
 static void sdLetGo() {
   // The radio and the screen are on these wires too. Deselect the card and clock it a
@@ -66,7 +67,7 @@ static void sdLetGo() {
 static bool sdRaw(const std::function<bool(uint8_t)>& fn) {
   if (s_sd) return false;
   inw_spi.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI, -1);   // no-op if the radio already did
-  const uint8_t pdrv = sdcard_init(PIN_SD_CS, &inw_spi, 4000000);
+  const uint8_t pdrv = sdcard_init(PIN_SD_CS, &inw_spi, s_hz);
   if (pdrv == 0xFF) return false;
   bool ok = false;
   if (!(disk_initialize(pdrv) & STA_NOINIT)) ok = fn ? fn(pdrv) : true;
@@ -97,6 +98,30 @@ static SdState sdProbe() {
     }
     return true;
   });
+  return st;
+}
+
+// A card that is in the slot (the slot has a switch) and does not answer gets its power
+// taken away and given back, then is asked again, slower each time. Once for each time a
+// card goes in: it costs a few seconds. (Help desk 2026-12-25: a card another firmware
+// reads, "not found" here.)
+static SdState sdLook() {
+  static bool tried = false;
+  SdState st = sdProbe();
+  if (!sdCardInSlot()) { tried = false; return st; }
+  if (st != SD_NONE || tried) return st;
+  tried = true;
+  sdPowerCycle();
+  for (uint32_t hz : {4000000u, 1000000u, 400000u}) {
+    s_hz = hz;
+    st = sdProbe();
+    if (st != SD_NONE) {
+      logs.add(LOG_WARN, "sd answered after power off, %u kHz", (unsigned)(hz / 1000));
+      return st;
+    }
+  }
+  s_hz = 4000000;
+  logs.add(LOG_WARN, "sd card in the slot but not answering");
   return st;
 }
 
@@ -145,11 +170,11 @@ bool sdMount() {
   if (s_failedAt && millis() - s_failedAt < SD_REST_MS) return false;
   s_failedAt = 0;
   if (s_lookedAt && millis() - s_lookedAt < 10000) return false;
-  s_state = sdProbe();
+  s_state = sdLook();
   s_lookedAt = millis() | 1;
   if (s_state != SD_MOUNTED) return false;
   inw_spi.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI, -1);
-  s_sd = SD.begin(PIN_SD_CS, inw_spi, 4000000, "/sd", 5, false);
+  s_sd = SD.begin(PIN_SD_CS, inw_spi, s_hz, "/sd", 5, false);
   if (!s_sd) { s_state = SD_UNREADABLE; sdLetGo(); }               // looked like FAT, didn't mount
   else {
     // A copy replaces a file by way of <name>.old (copyFileImpl). Cut short in between,
@@ -213,7 +238,7 @@ const char* sdFormat() {
   if (s_sd || sdMount()) return "this card works: not formatting it";
   if (s_state != SD_UNREADABLE) return "no sd card";
   inw_spi.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI, -1);
-  s_sd = SD.begin(PIN_SD_CS, inw_spi, 4000000, "/sd", 5, true);   // true: no file system found -> make one
+  s_sd = SD.begin(PIN_SD_CS, inw_spi, s_hz, "/sd", 5, true);   // true: no file system found -> make one
   if (!s_sd) { sdLetGo(); logs.add(LOG_WARN, "sd format failed"); return "couldn't format it"; }
   s_state = SD_MOUNTED;
   logs.add(LOG_INFO, "sd card formatted, %llu MB", (unsigned long long)(SD.totalBytes() / 1048576ULL));

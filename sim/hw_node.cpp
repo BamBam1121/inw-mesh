@@ -32,6 +32,8 @@ bool hwnode::dark = true;
 namespace sim { void advance(uint32_t ms); }
 void inwProgress(const char*, uint32_t, uint32_t) { if (hwnode::onNode) sim::advance(16); }
 bool inwCanSaveNow() { return hwnode::dark; }
+bool sdCardInSlot() { return false; }   // main.cpp: the slot's switch and power
+void sdPowerCycle() {}
 void nodeLoop() { if (hwnode::onNode) hwnode::onNode(); }
 
 // ---- the background writer ----------------------------------------------------------------
