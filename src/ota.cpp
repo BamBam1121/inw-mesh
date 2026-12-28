@@ -336,8 +336,8 @@ static bool canAsk() {
 }
 
 // The automatic check. It is a second of TLS at best and some 16 s on a bad connection, and
-// the screen, keys and mesh stood still for it. In a task of its own while there is memory
-// for one; tick() takes the answer up.
+// the screen, keys and mesh stood still for it. Always in a task of its own; tick() takes
+// the answer up.
 static volatile uint8_t s_chk = 0;           // 0 none, 1 being asked, 2 answered
 static Info s_answer;
 static bool s_askAuto = false;               // official releases install by themselves
@@ -411,17 +411,22 @@ void tick() {
     // One job on the network at a time: each takes a stack and about 40 kB of internal
     // RAM for its secure connection, and there are only about 85 kB to go round.
     if (reportPosting()) return;
+    static uint32_t noRoomAt = 0;
+    if (noRoomAt && millis() - noRoomAt < 60000) return;
     if (checked && !(autoOn && millis() - lastCheck > 6UL * 3600UL * 1000UL)) return;
-    // Short of memory the check runs here and blocks. Mid-scroll that is felt as a stutter,
-    // so wait for a gap in what the person is doing - it can wait.
-    if (dimmer.idleFor() < 3000) return;
+    if (dimmer.idleFor() < 3000) return;         // not while someone is in the middle of something
     checked = true;
     lastCheck = millis();
     s_askAuto = autoOn;
     s_chk = 1;
-    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > 60 * 1024 && heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) > 20 * 1024 &&
-        xTaskCreatePinnedToCore(askTask, "ota", 10240, nullptr, 1, nullptr, 0) == pdPASS) return;
-    askSite();
+    if (xTaskCreatePinnedToCore(askTask, "ota", 10240, nullptr, 1, nullptr, 0) != pdPASS) {
+      // No room for a task: in a minute again. Never on the loop: over Wi-Fi that hardly gets
+      // through, the screen and the radio stood still for a minute (measured on the T-Deck).
+      s_chk = 0;
+      checked = false;
+      noRoomAt = millis() | 1;
+    }
+    return;
   }
   s_chk = 0;
   const Info info = s_answer;

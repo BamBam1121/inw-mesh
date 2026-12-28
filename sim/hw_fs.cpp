@@ -377,6 +377,11 @@ bool hw::insertCard(const char* kind) {
   return putSector(0, b);
 }
 
+uint32_t hw::cardCycles = 0;
+static int s_hz = 0;
+static bool silent() { return hw::faults.cardStuck == 3 || hw::faults.cardStuck == 1 || (hw::faults.cardStuck == 2 && (!hw::cardCycles || s_hz > 1000000)); }
+bool sdCardInSlot() { return hw::active() && cardIn(); }   // main.cpp: the slot's switch and power
+void sdPowerCycle() { hw::cardCycles++; if (hw::faults.cardStuck == 1) hw::faults.cardStuck = 0; }
 uint32_t hw::cardLooks = 0, hw::cardAsks = 0, hw::cardWaits = 0;
 // A card told to start over answers 1 after a byte or two; an empty slot is all ones.
 uint8_t simCardByte(uint8_t out) {
@@ -385,12 +390,12 @@ uint8_t simCardByte(uint8_t out) {
   if (at < 6) { at = out == GO_IDLE[at] ? at + 1 : out == 0x40; if (at == 6) hw::cardAsks++; return 0xFF; }
   if (at++ == 6) return 0xFF;
   at = 0;
-  return cardIn() && !hw::cardGone() ? 1 : 0xFF;
+  return cardIn() && !hw::cardGone() && !silent() ? 1 : 0xFF;
 }
-uint8_t sdcard_init(uint8_t, SPIClass*, int) { hw::cardLooks++; return cardIn() ? 0 : 0xFF; }
+uint8_t sdcard_init(uint8_t, SPIClass*, int hz) { s_hz = hz; hw::cardLooks++; return cardIn() ? 0 : 0xFF; }
 uint8_t sdcard_uninit(uint8_t) { return 0; }
 uint8_t disk_status(uint8_t) { return !hw::active() || hw::readable(hw::CARD) ? 0 : STA_NOINIT; }
-uint8_t disk_initialize(uint8_t) { return cardIn() && !hw::cardGone() ? 0 : STA_NOINIT; }
+uint8_t disk_initialize(uint8_t) { return cardIn() && !hw::cardGone() && !silent() ? 0 : STA_NOINIT; }
 bool sd_read_raw(uint8_t, uint8_t* b, uint32_t sector) {
   if (!cardIn()) return false;
   if (!hw::active()) { if (g_simSd == SD_MOUNTED) vbr(b); else memset(b, 0, 512); return true; }

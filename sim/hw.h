@@ -27,6 +27,7 @@ struct Faults {
   int64_t sdFree = -1, flashFree = -1;   // room left, in bytes (-1: plenty)
   bool cardOut = false;                  // no card in the slot
   bool cardDead = false;                 // a card that answers and reads nothing
+  int cardStuck = 0;                     // in the slot, silent: 1 until its power goes off and on, 2 and then only slowly, 3 for good
   bool eraseHighFirst = false;           // which end a cut settings erase had reached
 };
 extern Faults faults;
@@ -36,6 +37,7 @@ uint32_t changes();                      // so far, this start
 uint32_t cardChanges();                  // of those, to the card
 extern uint32_t cardAsks;                // ...and only asked whether a card is there (a thousandth of a second)
 extern uint32_t cardWaits;               // things asked of a card that isn't there: near a second each
+extern uint32_t cardCycles;              // the slot's power taken away and given back
 extern uint32_t cardLooks;               // how often the slot was looked at (with no card in, half a second each)
 // About to change something: ends the process if the power goes here, returns false if
 // this change fails. what and path are for the log.

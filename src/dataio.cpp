@@ -107,9 +107,11 @@ static SdState sdProbe() {
 // reads, "not found" here.)
 static SdState sdLook() {
   static bool tried = false;
+  const bool in = sdCardInSlot();
+  if (!in) s_hz = 4000000;             // the next card starts at full speed
   SdState st = sdProbe();
-  if (!sdCardInSlot()) { tried = false; return st; }
-  if (st != SD_NONE || tried) return st;
+  if (!in || st != SD_NONE) { tried = false; return st; }   // it answered: a later silence gets its own go
+  if (tried) return st;
   tried = true;
   sdPowerCycle();
   for (uint32_t hz : {4000000u, 1000000u, 400000u}) {
@@ -117,6 +119,7 @@ static SdState sdLook() {
     st = sdProbe();
     if (st != SD_NONE) {
       logs.add(LOG_WARN, "sd answered after power off, %u kHz", (unsigned)(hz / 1000));
+      tried = false;
       return st;
     }
   }

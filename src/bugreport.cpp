@@ -401,7 +401,7 @@ static void sendNextTask(void*) {
 static void postInBackground(const String& body, const char* url, const String& path) {
   s_bgBody = body; s_bgUrl = url; s_bgPath = path;
   s_bg = 1;
-  if (xTaskCreatePinnedToCore(postTask, "report", 10240, nullptr, 1, nullptr, 0) != pdPASS) s_bg = post(body, url) ? 2 : 3;
+  if (xTaskCreatePinnedToCore(postTask, "report", 10240, nullptr, 1, nullptr, 0) != pdPASS) s_bg = 3;      // no room: not sent this time. Never on the loop
 }
 
 // Once a day (by the clock, or once a boot until the clock is set): "a device on

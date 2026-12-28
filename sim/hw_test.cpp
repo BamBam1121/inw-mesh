@@ -288,6 +288,24 @@ static std::string pulled() {
   return out;
 }
 
+// A card in the slot that says nothing: its power off and on, then slower. "name=number" lines.
+static std::string stuck() {
+  std::string out;
+  for (int kind = 1; kind <= 3; kind++) {
+    hw::faults.cardOut = true;                            // out, and that is noticed
+    sdWriteFailed("test");
+    for (int i = 0; i < 40; i++) { sim::advance(1000); sdPutIn(); sdMount(); }
+    hw::faults.cardOut = false; hw::faults.cardStuck = kind; hw::cardCycles = 0;
+    int secs = -1;
+    for (int i = 0; i < 300; i++) { sim::advance(1000); if (sdPutIn() || sdMount()) { if (secs < 0) secs = i + 1; } }
+    int whole = 0;
+    if (sdMounted()) { File f = SD.open("/stuck.txt", FILE_WRITE); if (f) { f.print("hello"); f.close(); } f = SD.open("/stuck.txt"); if (f) { whole = f.size() == 5; f.close(); } }
+    char line[120]; snprintf(line, sizeof(line), "in%d=%d secs%d=%d cycles%d=%u whole%d=%d ", kind, (int)sdMounted(), kind, secs, kind, (unsigned)hw::cardCycles, kind, whole);
+    out += line;
+  }
+  return out;
+}
+
 // The background writer with someone at the screen (src/store_writer.h), and what a mesh that
 // is heard all day makes it write. "name=number" lines.
 void inwSetUserBusy(bool), inwSetScreenOn(bool), inwSetMoving(bool), inwRoutineSave(bool);
@@ -469,6 +487,7 @@ static int device(int argc, char** argv) {
     else if (!strcmp(s, "stalls")) { static std::string said; said = stalls(); r = said.c_str(); }
     else if (!strcmp(s, "writer")) { static std::string said; said = writer(); r = said.c_str(); }
     else if (!strcmp(s, "putin")) { static std::string said; said = putIn(); r = said.c_str(); }
+    else if (!strcmp(s, "stuck")) { static std::string said; said = stuck(); r = said.c_str(); }
     else if (!strcmp(s, "pulled")) { static std::string said; said = pulled(); r = said.c_str(); }
     else if (!strcmp(s, "bigsave")) { const std::vector<uint8_t> b = bigList(); inwQueueReplace("/contacts3", b.data(), b.size()); }
     else if (hwevents::step(s)) {}
@@ -970,6 +989,16 @@ static int num(const std::string& s, const char* k) {
   const size_t p = (" " + s).find(" " + std::string(k) + "=");
   return p == std::string::npos ? -1 : atoi(s.c_str() + p + strlen(k) + 1);
 }
+static void tStuck() {
+  printf("a card in the slot that doesn't answer\n");
+  device("x0", "seeded");
+  start({"stuck"});
+  const std::string s = said();
+  printf("          %s\n", s.c_str());
+  check(num(s, "in1") == 1 && num(s, "whole1") == 1 && num(s, "cycles1") == 1, "its power off and on once: used");
+  check(num(s, "in2") == 1 && num(s, "whole2") == 1 && num(s, "cycles2") == 1, "one that only answers slowly: used too");
+  check(num(s, "in3") == 0 && num(s, "cycles3") == 1, "one that never does: tried once, not over and over");
+}
 static void tWriter() {
   printf("the background writer with someone at the screen\n");
   device("x0", "seeded");
@@ -1112,7 +1141,7 @@ static int tests(int argc, char** argv) {
   check(leftIn("seeded/flash", false) >= 6 && leftIn("seeded/nvs", false) >= 3 && leftIn("seeded/sd", false) >= 12, "and the search for old data finds it in all three places");
   const struct { const char* name; void (*fn)(); } PARTS[] = {
     {"normal", tNormal}, {"erase", tErase}, {"reset", tReset}, {"installer", tInstaller}, {"card", tCard},
-    {"alive", tAlive}, {"stalls", tStalls}, {"pulled", tPulled}, {"writer", tWriter}, {"pace", tPace}, {"full", tFull}, {"settings", tSettings}, {"leftover", tLeftover}, {"events", tEvents}, {"cutreset", tCutReset}, {"cutbackup", tCutBackup}, {"cutrestore", tCutRestore}, {"files", tFiles}};
+    {"alive", tAlive}, {"stalls", tStalls}, {"pulled", tPulled}, {"stuck", tStuck}, {"writer", tWriter}, {"pace", tPace}, {"full", tFull}, {"settings", tSettings}, {"leftover", tLeftover}, {"events", tEvents}, {"cutreset", tCutReset}, {"cutbackup", tCutBackup}, {"cutrestore", tCutRestore}, {"files", tFiles}};
   bool any = false;
   for (auto& p : PARTS) if (!only[0] || !strcmp(only, p.name)) { p.fn(); any = true; }
   if (!any) { printf("no part called %s\n", only); return 2; }
