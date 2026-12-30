@@ -404,7 +404,7 @@ void save(const char* ss, const char* pass) {
   int slot = -1;
   for (uint8_t i = 0; i < s_count; i++) if (!strcmp(s_saved[i].ssid, ss)) slot = i;
   if (slot < 0) {
-    if (s_count == SAVED_MAX) { memmove(s_saved, s_saved + 1, sizeof(Saved) * (SAVED_MAX - 1)); s_count--; }
+    if (s_count == SAVED_MAX) forget(0);         // the oldest, and how joining each went moves along
     slot = s_count++;
   }
   strlcpy(s_saved[slot].ssid, ss, sizeof(s_saved[slot].ssid));
