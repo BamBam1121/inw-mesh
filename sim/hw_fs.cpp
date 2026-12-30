@@ -379,7 +379,10 @@ bool hw::insertCard(const char* kind) {
 
 uint32_t hw::cardCycles = 0;
 static int s_hz = 0;
-static bool silent() { return hw::faults.cardStuck == 3 || hw::faults.cardStuck == 1 || (hw::faults.cardStuck == 2 && (!hw::cardCycles || s_hz > 1000000)); }
+static bool silent() { return hw::faults.cardStuck == 1 || hw::faults.cardStuck == 3; }
+// sd_diskio.cpp starts every card at 400 kHz, whatever speed was asked for: that one matters from
+// the first block on.
+static bool tooFast() { return hw::faults.cardStuck == 2 && s_hz > 1000000; }
 bool sdCardInSlot() { return hw::active() && cardIn(); }   // main.cpp: the slot's switch and power
 void sdPowerCycle() { hw::cardCycles++; if (hw::faults.cardStuck == 1) hw::faults.cardStuck = 0; }
 uint32_t hw::cardLooks = 0, hw::cardAsks = 0, hw::cardWaits = 0;
@@ -399,7 +402,7 @@ uint8_t disk_initialize(uint8_t) { return cardIn() && !hw::cardGone() && !silent
 bool sd_read_raw(uint8_t, uint8_t* b, uint32_t sector) {
   if (!cardIn()) return false;
   if (!hw::active()) { if (g_simSd == SD_MOUNTED) vbr(b); else memset(b, 0, 512); return true; }
-  if (!hw::readable(hw::CARD)) return false;
+  if (!hw::readable(hw::CARD) || tooFast()) return false;
   std::string d;
   memset(b, 0, 512);
   if (host::readAll(sectorFile(sector), d) && d.size() == 512) memcpy(b, d.data(), 512);
@@ -420,11 +423,12 @@ static bool leadsToFat() {
   const uint32_t lba = b[454] | b[455] << 8 | b[456] << 16 | (uint32_t)b[457] << 24;
   return b[510] == 0x55 && b[511] == 0xAA && b[450] && b[450] != 0xEE && lba && sd_read_raw(0, b, lba) && !memcmp(b + 82, "FAT32", 5);
 }
-bool SDFS::begin(uint8_t, SPIClass&, uint32_t, const char*, uint8_t, bool formatIfEmpty) {
+bool SDFS::begin(uint8_t, SPIClass&, uint32_t hz, const char*, uint8_t, bool formatIfEmpty) {
   if (_mounted) return true;
   if (!cardIn()) return false;
   if (!hw::active()) return _mounted = g_simSd == SD_MOUNTED;
-  if (!hw::readable(hw::CARD)) return false;                    // a read error is not "no file system": no format
+  s_hz = (int)hz;
+  if (!hw::readable(hw::CARD) || tooFast()) return false;       // a read error is not "no file system": no format
   if (!leadsToFat()) {
     if (!formatIfEmpty) return false;
     uint8_t b[512];

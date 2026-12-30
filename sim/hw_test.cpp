@@ -996,7 +996,7 @@ static void tStuck() {
   const std::string s = said();
   printf("          %s\n", s.c_str());
   check(num(s, "in1") == 1 && num(s, "whole1") == 1 && num(s, "cycles1") == 1, "its power off and on once: used");
-  check(num(s, "in2") == 1 && num(s, "whole2") == 1 && num(s, "cycles2") == 1, "one that only answers slowly: used too");
+  check(num(s, "in2") == 1 && num(s, "whole2") == 1 && num(s, "cycles2") == 0, "one that answers but can only be read slowly: used too");
   check(num(s, "in3") == 0 && num(s, "cycles3") == 1, "one that never does: tried once, not over and over");
 }
 static void tWriter() {

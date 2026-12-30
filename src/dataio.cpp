@@ -50,7 +50,10 @@ static const char* JSON_PATH = "/meshcore-backup.json";
 // first, below the file system: does one answer, and does its first block lead to a FAT
 // volume? Only then is it mounted.
 static SdState s_state = SD_NONE;
-static uint32_t s_hz = 4000000;       // lower for a card that only answered slower (sdLook)
+static uint32_t s_hz = 4000000;       // lower for a card that can only be read slower (sdLook)
+static bool s_deaf = false;           // the last look: it answered, and its first block would not come
+static bool s_slowed = false;         // the slower speeds have been tried on this card
+static void sdNewCard() { s_hz = 4000000; s_slowed = false; }   // the next one starts at full speed
 
 static void sdLetGo() {
   // The radio and the screen are on these wires too. Deselect the card and clock it a
@@ -86,9 +89,11 @@ static bool fatVolume(const uint8_t* b) {
 static SdState sdProbe() {
   static uint8_t blk[512], vol[512];
   SdState st = SD_NONE;
+  s_deaf = false;
   sdRaw([&st](uint8_t pdrv) {
     st = SD_UNREADABLE;
-    if (!sd_read_raw(pdrv, blk, 0) || blk[510] != 0x55 || blk[511] != 0xAA) return true;
+    if (!sd_read_raw(pdrv, blk, 0)) { s_deaf = true; return true; }
+    if (blk[510] != 0x55 || blk[511] != 0xAA) return true;
     if (fatVolume(blk)) { st = SD_MOUNTED; return true; }          // no partition table: the volume starts here
     for (int i = 0; i < 4; i++) {
       const uint8_t* e = blk + 446 + i * 16;
@@ -102,30 +107,39 @@ static SdState sdProbe() {
 }
 
 // A card that is in the slot (the slot has a switch) and does not answer gets its power
-// taken away and given back, then is asked again, slower each time. Once for each time a
-// card goes in: it costs a few seconds. (Help desk 2026-12-25: a card another firmware
-// reads, "not found" here.)
+// taken away and given back, then is asked again. Once for each time a card goes in: it
+// takes a second. (Help desk 2026-12-25: a card another firmware reads, "not found" here.)
+// A speed makes no difference to that: the SD library starts every card at 400 kHz and only
+// then goes to the one asked for. So one that is too fast shows as a card that answers and
+// can't be read, and that is the one asked again slower, once too.
 static SdState sdLook() {
   static bool tried = false;
   const bool in = sdCardInSlot();
-  if (!in) s_hz = 4000000;             // the next card starts at full speed
   SdState st = sdProbe();
-  if (!in || st != SD_NONE) { tried = false; return st; }   // it answered: a later silence gets its own go
-  if (tried) return st;
-  tried = true;
-  sdPowerCycle();
-  for (uint32_t hz : {4000000u, 1000000u, 400000u}) {
+  if (st == SD_NONE && in && !tried) {
+    tried = true;
+    sdPowerCycle();
+    st = sdProbe();
+    logs.add(LOG_WARN, st != SD_NONE ? "sd answered after power off" : "sd card in the slot but not answering");
+  }
+  if (st == SD_NONE) {
+    if (!in) { tried = false; sdNewCard(); }
+    return st;
+  }
+  tried = false;                       // it answered: a later silence gets its own go
+  if (!s_deaf) { s_slowed = false; return st; }
+  if (s_slowed) return st;
+  s_slowed = true;
+  for (uint32_t hz : {1000000u, 400000u}) {
     s_hz = hz;
     st = sdProbe();
-    if (st != SD_NONE) {
-      logs.add(LOG_WARN, "sd answered after power off, %u kHz", (unsigned)(hz / 1000));
-      tried = false;
+    if (st != SD_NONE && !s_deaf) {
+      logs.add(LOG_WARN, "sd card read at %u kHz only", (unsigned)(hz / 1000));
       return st;
     }
   }
   s_hz = 4000000;
-  logs.add(LOG_WARN, "sd card in the slot but not answering");
-  return st;
+  return SD_UNREADABLE;
 }
 
 // After a look that found nothing to mount, the next one waits 10 s: a look is a whole
@@ -164,6 +178,7 @@ bool sdStillIn() {
   s_state = SD_NONE;
   s_lookedAt = millis() | 1;
   if (sdAnswers()) { s_state = SD_UNREADABLE; s_failedAt = millis() | 1; }   // in, but not working: rests
+  else sdNewCard();
   logs.add(LOG_WARN, s_state == SD_NONE ? "sd card taken out" : "sd card failed (reading), resting 5 min");
   return false;
 }
@@ -219,7 +234,7 @@ bool sdPutIn() {
   static bool refused = false, out = false;
   if (s_sd) return true;
   if (!sdAnswers()) { out = true; return false; }
-  if (out) { out = refused = false; s_failedAt = 0; }              // another one, or the same put back
+  if (out) { out = refused = false; s_failedAt = 0; sdNewCard(); } // another one, or the same put back
   if (refused || (s_failedAt && millis() - s_failedAt < SD_REST_MS)) return false;
   s_lookedAt = 0;
   refused = !sdMount();
