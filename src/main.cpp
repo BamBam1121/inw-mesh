@@ -103,13 +103,18 @@ bool sdCardInSlot() {
   expander.pinMode(EXP_SD_DET, INPUT);
   return expander.digitalRead(EXP_SD_DET) == 0;
 }
+// The bus is held all the while: a card without power, or coming up with nobody at its select
+// line, pulls on the wires the screen and the radio use, and the start-up picture is drawn
+// from another task just when the first look at the card is taken.
 void sdPowerCycle() {
+  inw_spi.beginTransaction(SPISettings(400000, MSBFIRST, SPI_MODE0));
   pinMode(PIN_SD_CS, INPUT);             // not to feed the card through its select line
   expander.digitalWrite(EXP_SD_EN, LOW);
   delay(200);
   expander.enableRail(EXP_SD_EN, 250);
   pinMode(PIN_SD_CS, OUTPUT);
   digitalWrite(PIN_SD_CS, HIGH);
+  inw_spi.endTransaction();
 }
 static Backlight  backlight;
 IdleDimmer    dimmer;
