@@ -370,6 +370,7 @@ static void askTask(void*) {
 void tick() {
   static bool checked = false, pending = false, asking = false;
   static uint32_t connectedAt = 0, lastCheck = 0;
+  static uint32_t failedAt = 0, againIn = 0;     // a check that came to nothing, and how long until the next
   static Info found;
   const bool autoOn = autoInstall();
   if (asking) {                                  // found one to ask about: wait for the home screen
@@ -411,8 +412,8 @@ void tick() {
     // One job on the network at a time: each takes a stack and about 40 kB of internal
     // RAM for its secure connection, and there are only about 85 kB to go round.
     if (reportPosting()) return;
-    static uint32_t noRoomAt = 0;
-    if (noRoomAt && millis() - noRoomAt < 60000) return;
+    if (failedAt && millis() - failedAt < againIn) return;
+    failedAt = 0;
     if (checked && !(autoOn && millis() - lastCheck > 6UL * 3600UL * 1000UL)) return;
     if (dimmer.idleFor() < 3000) return;         // not while someone is in the middle of something
     checked = true;
@@ -424,7 +425,8 @@ void tick() {
       // through, the screen and the radio stood still for a minute (measured on the T-Deck).
       s_chk = 0;
       checked = false;
-      noRoomAt = millis() | 1;
+      failedAt = millis() | 1;
+      againIn = 60000;
     }
     return;
   }
@@ -435,7 +437,15 @@ void tick() {
 #else
   const bool autoThis = autoOn && !info.beta;
 #endif
-  if (!info.ok) { logs.add(LOG_INFO, "update check: %s", info.error); return; }
+  // No answer (a network without internet yet, no memory for the secure connection) is no
+  // check: in half an hour again. It used to be the only one until the next restart.
+  if (!info.ok) {
+    logs.add(LOG_INFO, "update check: %s", info.error);
+    checked = false;
+    failedAt = millis() | 1;
+    againIn = 30UL * 60UL * 1000UL;
+    return;
+  }
   if (!info.newer) { logs.add(LOG_INFO, "update check: up to date (%s)", FW_VERSION); return; }
   logs.add(LOG_INFO, "update available: %s", info.version);
   if (!supported()) { nav.banner("Update available", "needs one USB reinstall first", 6000); return; }
