@@ -283,13 +283,15 @@ struct Rec {
   String extra;                 // wifi key
 };
 
-void parseWsc(const uint8_t* p, uint32_t n, String& ssid, String& key) {
+// A credential holds no other: a tag that nests them, one in another all the way down, would
+// use up the stack.
+void parseWsc(const uint8_t* p, uint32_t n, String& ssid, String& key, bool inside = false) {
   uint32_t i = 0;
   while (i + 4 <= n) {
     const uint16_t t = (p[i] << 8) | p[i + 1], l = (p[i + 2] << 8) | p[i + 3];
     i += 4;
     if (i + l > n) break;
-    if (t == 0x100E) parseWsc(p + i, l, ssid, key);          // credential: nested
+    if (t == 0x100E) { if (!inside) parseWsc(p + i, l, ssid, key, true); }
     else if (t == 0x1045) ssid = String((const char*)p + i).substring(0, l);
     else if (t == 0x1027) key = String((const char*)p + i).substring(0, l);
     i += l;
