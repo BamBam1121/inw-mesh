@@ -73,6 +73,7 @@
 #include "motion.h"
 #include "scenes.h"
 #include "squatch_talk.h"
+#include "since.h"
 #if INW_DEV
 #include <CayenneLPP.h>
 namespace ext { void drawPage(Canvas& g, int down); void fake(); }
@@ -626,7 +627,7 @@ void app::setSignalCheckMins(uint8_t mins) {
 // The bars go dim once the last packet is older than two checks (5 min with checks off).
 int app::signalLevel() {
   const uint32_t stale = app::signalCheckMins() ? max(300000UL, app::signalCheckMins() * 120000UL) : 300000UL;
-  if (!g_node || !g_node->heardAt || millis() - g_node->heardAt > stale) return 0;
+  if (!g_node || !g_node->heardAt || sinceNoted(millis(), g_node->heardAt) > stale) return 0;
   int snr = g_node->heardSnr;
   g_node->bestSnrSince(120000UL, snr);       // the best of the last two minutes, if any
   return snr >= 5 ? 4 : snr >= 0 ? 3 : snr >= -7 ? 2 : 1;
@@ -768,7 +769,7 @@ static bool s_gpsRail = true;   // bringup powers every rail
 static uint32_t s_gpsCutAt = 0; // switched off for a second, to start it over
 void gpsPower(bool on) {
   if (on == s_gpsRail) return;
-  if (on && s_gpsCutAt && millis() - s_gpsCutAt < 1000) return;      // asked again on the next pass
+  if (on && s_gpsCutAt && sinceNoted(millis(), s_gpsCutAt) < 1000) return;      // asked again on the next pass
   s_gpsCutAt = 0;
   s_gpsRail = on;
   if (on) { expander.enableRail(EXP_GPS_EN, 20); gps.begin(); }
@@ -2606,7 +2607,7 @@ static void radioIrqWatch() {
   static uint32_t highSince = 0;
   if (!s_radioOk || digitalRead(PIN_LORA_DIO1) != HIGH || inwRadioFlagPending()) { highSince = 0; return; }
   if (!highSince) { highSince = millis() | 1; return; }
-  if (millis() - highSince < 500) return;
+  if (sinceNoted(millis(), highSince) < 500) return;
   highSince = 0;
   inwRadioKick();
   s_radioKicks++;
@@ -2646,7 +2647,7 @@ static void chipWatch() {
     kbReset = true; kbAt = now; kbTries = 1;
   }
   // The rails are back since a moment: what hung on them starts from the beginning.
-  if (backAt && now - backAt >= 100) {
+  if (backAt && sinceNoted(now, backAt) >= 100) {
     backAt = 0;
     haptic.begin(Wire);
     if (s_gpsRail) gps.begin();
@@ -2994,7 +2995,7 @@ void loop() {
     static uint32_t asked = 0;
     const uint32_t every = app::signalCheckMins() * 60000UL;
     if (every && app::signalBars() && g_node && app::radioOk() && !dimmer.asleep() && !power::saver() &&
-        (!asked || millis() - asked > every) && (!g_node->heardAt || millis() - g_node->heardAt > every)) {
+        (!asked || sinceNoted(millis(), asked) > every) && (!g_node->heardAt || sinceNoted(millis(), g_node->heardAt) > every)) {
       if (g_node->signalCheck()) s_sigAsked = millis() | 1;
       asked = millis() | 1;
     }
@@ -3045,7 +3046,7 @@ void loop() {
     if (dimmer.asleep()) {
       s_lastDarkAt = millis();
       if (!darkSince) darkSince = millis() | 1;
-      if (!s_panelOff && millis() - darkSince > panelStaysMs()) panelSleep();
+      if (!s_panelOff && sinceNoted(millis(), darkSince) > panelStaysMs()) panelSleep();
     } else {
       darkSince = 0;
       panelWake();
@@ -3082,7 +3083,7 @@ void loop() {
   // a turn of the wheel: writing them stops both cores for as long as the flash takes. Someone
   // who never lets go waits for it after a few more.
   const bool quiet = dimmer.asleep() || dimmer.idleFor() > 600;
-  if (s_prefsDirtyAt && millis() - s_prefsDirtyAt > (quiet ? 3000u : 7000u)) { s_prefsDirtyAt = 0; if (g_node) g_node->savePrefsNow(); }
+  if (s_prefsDirtyAt && sinceNoted(millis(), s_prefsDirtyAt) > (quiet ? 3000u : 7000u)) { s_prefsDirtyAt = 0; if (g_node) g_node->savePrefsNow(); }
   // No contacts flush here on purpose. MeshCore already writes them lazily, five
   // seconds after anything changes them (LAZY_CONTACTS_WRITE_DELAY in MyMesh; minutes, as
   // tools/patch_meshcore.py has it),
@@ -3090,7 +3091,7 @@ void loop() {
   // hasPendingWork() is also true for queued outbound packets, so it fired far
   // more often than intended. Each write is the whole table, about a second at
   // 1000+ contacts, with the screen frozen for it.
-  if (s_uiDirtyAt && millis() - s_uiDirtyAt > (quiet ? 2000u : 6000u)) { s_uiDirtyAt = 0; ui_settings.save(); }
+  if (s_uiDirtyAt && sinceNoted(millis(), s_uiDirtyAt) > (quiet ? 2000u : 6000u)) { s_uiDirtyAt = 0; ui_settings.save(); }
   if (g_shotAt && (int32_t)(millis() - g_shotAt) >= 0) { g_shotAt = 0; takeScreenshot(); }
 #if INW_DEV
   // USB "regions scan": each answer prints as it comes (onNodeEvent), the tally at the end.
@@ -3116,7 +3117,7 @@ void loop() {
   // the store then rests as it goes, and a big file stands still while a game or a movement has
   // the screen, 20 s at most (store_writer.h).
   inwSetScreenOn(!dimmer.asleep());
-  inwSetMoving(!dimmer.asleep() && ((nav.top() && nav.top()->isGame()) || (nav.drewAt && millis() - nav.drewAt < 1500)));
+  inwSetMoving(!dimmer.asleep() && ((nav.top() && nav.top()->isGame()) || (nav.drewAt && sinceNoted(millis(), nav.drewAt) < 1500)));
   archive::tick(dimmer.asleep());      // messages leaving history go to the SD card in the dark
   history.tidyTick(dimmer.asleep());
   lap(7);

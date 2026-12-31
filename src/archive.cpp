@@ -3,6 +3,7 @@
 #include <time.h>
 #include "dataio.h"
 #include "regional.h"
+#include "since.h"
 
 namespace archive {
 
@@ -82,12 +83,12 @@ void tick(bool screenDark) {
   static uint32_t askedAt = 0;
   if (screenDark && !sdMounted() && millis() - askedAt > 60000) { askedAt = millis(); sdPutIn(); }
   if (!s_n) return;
-  if (s_restAt && millis() - s_restAt < 300000) return;
+  if (s_restAt && sinceNoted(millis(), s_restAt) < 300000) return;
   s_restAt = 0;
   // No card: a look for one is a whole card start-up, and this asked every 10 s in the dark.
   static uint32_t noCardAt = 0;
   if (!sdMounted()) {
-    if (noCardAt && millis() - noCardAt < 300000) return;
+    if (noCardAt && sinceNoted(millis(), noCardAt) < 300000) return;
     noCardAt = millis() | 1;
   } else noCardAt = 0;
   if (screenDark || s_n >= FLUSH_AT) writeAll();

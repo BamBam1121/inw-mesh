@@ -13,6 +13,7 @@
 #include "wifiswitch.h"
 #include "wifiheal.h"
 #include "backlight.h"
+#include "since.h"
 #include "app.h"           // dimmer.asleep(): back off harder while nobody's looking
 
 extern LogStore logs;
@@ -288,7 +289,7 @@ void Use::went(int code) {
 static void healTick() {
   if (dimmer.asleep() || s_scanning || s_joinSlot >= 0 || s_joinNow >= 0) return;
   if (!s_healing) {
-    if (s_askedAt && millis() - s_askedAt < 120000UL) return;       // someone is at the list of networks
+    if (s_askedAt && sinceNoted(millis(), s_askedAt) < 120000UL) return;       // someone is at the list of networks
     if (WiFi.status() != WL_CONNECTED || !s_heal.due(millis())) return;
     s_heal.healing(millis());
     s_healing = true;
@@ -549,7 +550,7 @@ static void fetchTask(void*) {
 void requestTile(uint8_t z, int32_t x, int32_t y) {
   if (!ui_settings.tileFetch || !connected()) return;
   // Asked in the last 30 s. Not for ever: one that failed was never asked for again.
-  for (const Req& q : s_recent) if (q.at && q.z == z && q.x == x && q.y == y && millis() - q.at < 30000) return;
+  for (const Req& q : s_recent) if (q.at && q.z == z && q.x == x && q.y == y && sinceNoted(millis(), q.at) < 30000) return;
   // Each made when it isn't there yet. Short of memory (Wi-Fi and Bluetooth both on) one of
   // them could fail, and then no tile came until a restart, or a queue that isn't was used.
   static bool fetching = false;

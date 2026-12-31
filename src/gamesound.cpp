@@ -19,6 +19,7 @@
 #include "es8311_codec.h"
 #include "audio_jingle.h"
 #include "crashnote.h"
+#include "since.h"
 #ifndef INW_SIM
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -551,7 +552,7 @@ void run(Mixer& m) {
     return;
   }
   if (!m.holding) {
-    if ((m.failedAt && millis() - m.failedAt < 5000) || !take(m)) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20)); forgetOnce(m); return; }
+    if ((m.failedAt && sinceNoted(millis(), m.failedAt) < 5000) || !take(m)) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20)); forgetOnce(m); return; }
   }
   const uint32_t t0 = micros();
   if (s_direct) feed(m, position(m.played % BUFS), millis());

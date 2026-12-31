@@ -110,9 +110,12 @@ bool bare() { return s_bare; }
 
 void tick() {
   static uint32_t since = 0;
-  static bool done = false;
+  static bool begun = false, done = false;
   if (done) return;
-  if (!since) since = millis() | 1;
+  // Not "since = millis() | 1": on an even millisecond that is one ahead of the clock, the
+  // difference wraps round to 49 days, and the count was wiped as the loop began. Every
+  // other start, by chance, so a crash loop went on many times longer than four crashes.
+  if (!begun) { begun = true; since = millis(); }
   if (millis() - since < STABLE_MS) return;
   done = true;
   put(0);

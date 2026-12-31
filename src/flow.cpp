@@ -5,6 +5,7 @@
 #include "ui.h"
 #include "app.h"
 #include "power.h"
+#include "since.h"
 
 namespace flow {
 namespace {
@@ -198,7 +199,7 @@ void scrolled(int px) { s_drift += px * 0.18f / L::W; if (fabsf(s_drift) > 40) s
 void touched() { s_touchedAt = millis(); }
 
 bool lively() {
-  for (const Ripple& r : s_rip) if (r.at && millis() - r.at < REACT_MS) return true;
+  for (const Ripple& r : s_rip) if (r.at && sinceNoted(millis(), r.at) < REACT_MS) return true;
   return false;
 }
 Pace pace;

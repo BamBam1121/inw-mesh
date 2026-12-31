@@ -3,6 +3,7 @@
 #include <math.h>
 #include "app.h"
 #include "haptic.h"
+#include "since.h"
 
 namespace fx {
 using namespace k;
@@ -405,7 +406,7 @@ void draw(lgfx::LovyanGFX& g) {
 
 int shakeX() {
   if (!shakeAt) return 0;
-  const float t = (millis() - shakeAt) / (float)SHAKE_MS;
+  const float t = sinceNoted(millis(), shakeAt) / (float)SHAKE_MS;
   if (t >= 1) return 0;
   return (int)(sinf(t * 38) * 6 * (1 - t));
 }

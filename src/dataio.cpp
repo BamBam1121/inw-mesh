@@ -25,6 +25,7 @@ extern "C" {
 #include "crashnote.h"
 #include "logstore.h"
 #include "store_reader.h"
+#include "since.h"
 
 #if __has_include("identity_seed.h")
 #include "identity_seed.h"   // gitignored: this device's own key, never committed
@@ -185,9 +186,9 @@ bool sdStillIn() {
 
 bool sdMount() {
   if (s_sd) return true;
-  if (s_failedAt && millis() - s_failedAt < SD_REST_MS) return false;
+  if (s_failedAt && sinceNoted(millis(), s_failedAt) < SD_REST_MS) return false;
   s_failedAt = 0;
-  if (s_lookedAt && millis() - s_lookedAt < 10000) return false;
+  if (s_lookedAt && sinceNoted(millis(), s_lookedAt) < 10000) return false;
   s_state = sdLook();
   s_lookedAt = millis() | 1;
   if (s_state != SD_MOUNTED) return false;
@@ -235,7 +236,7 @@ bool sdPutIn() {
   if (s_sd) return true;
   if (!sdAnswers()) { out = true; return false; }
   if (out) { out = refused = false; s_failedAt = 0; sdNewCard(); } // another one, or the same put back
-  if (refused || (s_failedAt && millis() - s_failedAt < SD_REST_MS)) return false;
+  if (refused || (s_failedAt && sinceNoted(millis(), s_failedAt) < SD_REST_MS)) return false;
   s_lookedAt = 0;
   refused = !sdMount();
   return s_sd;

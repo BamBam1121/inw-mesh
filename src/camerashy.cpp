@@ -23,6 +23,7 @@
 #if BOARD_HAS_TOUCH
 #include "touch_gt911.h"
 #endif
+#include "since.h"
 #pragma GCC optimize("O2")             // the drawing: the rest of the firmware is built for size
 
 extern Keyboard keyboard;              // main.cpp
@@ -806,7 +807,7 @@ protected:
   // The inks for each distance: into the haze, or into a flash, or up out of the dark.
   void mix() {
     const Theme& t = nav.theme();
-    float flash = _flashAt ? 1 - (millis() - _flashAt) / 420.0f : 0;
+    float flash = _flashAt ? 1 - sinceNoted(millis(), _flashAt) / 420.0f : 0;
     if (flash <= 0) { flash = 0; _flashAt = 0; }
     const float dark = playing() && _since < 700 ? 1 - _since / 700.0f : 0;
     const uint32_t now = (uint32_t)(flash * 60) << 24 | (uint32_t)(dark * 60) << 16 | (uint16_t)(t.bg ^ t.green ^ t.amber << 1);
@@ -1040,7 +1041,7 @@ protected:
     _hor = VH / 2 + (int)lroundf(sinf(_bob) * 2.4f * _stride);
     if (_half) rays<2>(); else rays<1>();
     figures();
-    if (playing() && _msg && !_map && millis() - _msgAt > _msgMs) _msg = nullptr;
+    if (playing() && _msg && !_map && sinceNoted(millis(), _msgAt) > _msgMs) _msg = nullptr;
   }
   // Rows r0 to r1 of it. px: row r0; g: what they are in, its first row being row `up` of the screen.
   void rowsOf(Canvas& g, uint16_t* px, int r0, int r1, int up) {
