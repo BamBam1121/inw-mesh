@@ -412,7 +412,7 @@ void tick() {
     // One job on the network at a time: each takes a stack and about 40 kB of internal
     // RAM for its secure connection, and there are only about 85 kB to go round.
     if (reportPosting()) return;
-    if (failedAt && millis() - failedAt < againIn) return;
+    if (failedAt && (int32_t)(millis() - failedAt) < (int32_t)againIn) return;   // signed: |1 can be a millisecond ahead
     failedAt = 0;
     if (checked && !(autoOn && millis() - lastCheck > 6UL * 3600UL * 1000UL)) return;
     if (dimmer.idleFor() < 3000) return;         // not while someone is in the middle of something
