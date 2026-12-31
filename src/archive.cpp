@@ -93,6 +93,8 @@ void tick(bool screenDark) {
   if (screenDark || s_n >= FLUSH_AT) writeAll();
 }
 
+void flush() { if (sdMounted()) writeAll(); }
+
 bool has(const ConvKey& k) {
   for (int i = 0; i < s_n; i++) if (s_q[i].conv == k) return true;
   if (!sdPutIn()) return false;              // asked as a menu opens: a full look with none in is half a second

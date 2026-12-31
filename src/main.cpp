@@ -341,6 +341,7 @@ double inwLocLon() { double la = sensors.node_lat, lo = sensors.node_lon; inwLoc
 
 void app::reboot() {
   battSave(true);
+  archive::flush();              // or messages that left history with the screen lit are in neither place
   field::saveLog();
   if (g_node) {
     if (g_node->hasPendingWork()) g_node->saveContactsNow();   // contact saves are batched; don't drop one
@@ -369,6 +370,7 @@ bool app::powerOff(const char* why) {
   logs.add(LOG_INFO, "powering off (%s)", why);
   // A flat battery can turn it off in a pocket with the screen dark: no show then.
   const bool show = !dimmer.asleep();
+  archive::flush();
   field::saveLog();
   if (g_node) {
     if (g_node->hasPendingWork()) g_node->saveContactsNow();
@@ -954,6 +956,7 @@ static void clearForceDownloadBoot() { REG_WRITE(RTC_CNTL_OPTION1_REG, 0); }
 
 // Restarts into the chip's own download mode: no BOOT/RESET buttons needed.
 void app::rebootToFlashMode() {
+  archive::flush();
   field::saveLog();
   if (g_node) {
     if (g_node->hasPendingWork()) g_node->saveContactsNow();
@@ -1095,6 +1098,7 @@ static void usbCommands() {
         g_node->savePrefsNow();
       }
       ui_settings.save();
+      archive::flush();
       field::saveLog();
       // Someone is about to flash (the web installer, or a developer). Writes that wait
       // for the screen to go dark (inwSetUserBusy) go now: a dropped frame doesn't

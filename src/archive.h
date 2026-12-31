@@ -17,6 +17,7 @@
 namespace archive {
 void push(const HistMsg& m);                 // history.cpp, just before m is overwritten
 void tick(bool screenDark);                  // from loop()
+void flush();                                // before a restart or power off: what waits, if a card is mounted
 bool has(const ConvKey& k);                  // anything on the card for this chat
 // The newest `max` archived messages of a chat, newest first, as lines for a
 // TextPageView ('#' lines are the dim headers), each message wrapped to `cols`.
