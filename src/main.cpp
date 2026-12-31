@@ -1106,11 +1106,11 @@ static void usbCommands() {
     // learned since the last lazy write is lost to the flash. Cheap enough to
     // run on demand: contacts are only written if there is something pending.
     if (!strcmp(line, "save")) {
+      ui_settings.save();            // before the contacts, as at a restart
       if (g_node) {
-        if (g_node->hasPendingWork()) g_node->saveContactsNow();
         g_node->savePrefsNow();
+        if (g_node->hasPendingWork()) g_node->saveContactsNow();
       }
-      ui_settings.save();
       archive::flush();
       field::saveLog();
       // Someone is about to flash (the web installer, or a developer). Writes that wait
