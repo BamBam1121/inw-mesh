@@ -288,9 +288,18 @@ public:
         if (!SD.exists(dir)) SD.mkdir(dir);
         snprintf(path, sizeof(path), "%s/%ld.%s", dir, (long)d.y, d.png ? "png" : "jpg");
         File f = SD.open(path, FILE_WRITE);
-        if (f) { f.write(d.data, d.len); f.close(); }
-        else sdWriteFailed("map tile");
+        const bool opened = (bool)f;
+        bool kept = false;
+        if (opened) {
+          kept = f.write(d.data, d.len) == d.len;
+          f.close();
+          if (kept) { f = SD.open(path, FILE_READ); kept = f && f.size() == d.len; if (f) f.close(); }   // the end is only written at close()
+        }
         _cache->forget(d.z, d.x, d.y);
+        if (!kept) {                          // full: half a tile is no use, and the map is shown from memory. Gone: it rests
+          if (!opened || !SD.remove(path)) sdWriteFailed("map tile");
+          _cache->put(d.z, d.x, d.y, d.data, d.len, d.png);
+        }
         dirty = true;
       } else if (_cache->put(d.z, d.x, d.y, d.data, d.len, d.png)) {
         dirty = true;                     // no card: shown from memory until it's pushed out
