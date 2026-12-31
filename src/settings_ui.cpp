@@ -492,6 +492,12 @@ static void channelsMenu() {
 // remove before anything happens; favourites and contacts with no heard time are
 // always kept; the SD mirror is refreshed first so the list can be recovered
 // (Backups -> recover missing contacts).
+static bool backedUp(bool card) {            // card: a backup was promised. false: it failed, and that has been said
+  const char* r = sdBackupNow();
+  if (!card || !strncmp(r, "backed up", 9)) return true;
+  nav.toast((String(sdMounted() ? r : "the sd card is gone") + ". nothing was forgotten").c_str(), 5000);
+  return false;
+}
 static void tidyContactsMenu() {
   auto* m = new MenuView("Tidy old contacts");
   m->rebuild = [](MenuView& v) {
@@ -504,10 +510,12 @@ static void tidyContactsMenu() {
       const String label = String(d) + " days: " + String(n) + (n == 1 ? " contact" : " contacts");
       v.action(label, [d, n] {
         if (n <= 0) { nav.toast("nothing that old"); return; }
-        confirm("Forget " + String(n) + " contacts?", "not heard in " + String(d) + " days. favourites are kept. backed up to sd first.",
-                [d] {
-                  nav.busy("backing up, then tidying...");
-                  sdBackupNow();
+        const bool card = sdMount();
+        confirm("Forget " + String(n) + " contacts?", "not heard in " + String(d) + " days. favourites are kept. " +
+                (card ? "backed up to sd first." : "no sd card, so no backup: this can't be undone."),
+                [d, card] {
+                  nav.busy(card ? "backing up, then tidying..." : "one moment...");
+                  if (!backedUp(card)) return;
                   const int gone = g_node->forgetStale(d);
                   logs.add(LOG_INFO, "tidied %d contacts not heard in %u days", gone, d);
                   nav.toast((String("forgot ") + gone + " contacts").c_str(), 3000);
@@ -1191,10 +1199,11 @@ static void systemMenu() {
     });
   });
   m->action("forget all contacts (keeps key)", [] {
-    confirm("Forget ALL contacts?", sdMount() ? "backed up to sd first. your identity is kept."
-                                              : "no sd card, so no backup: this can't be undone. your identity is kept.", [] {
-      nav.busy(sdMount() ? "backing up..." : "one moment...");
-      sdBackupNow();          // also waits for any queued save to land
+    const bool card = sdMount();
+    confirm("Forget ALL contacts?", card ? "backed up to sd first. your identity is kept."
+                                         : "no sd card, so no backup: this can't be undone. your identity is kept.", [card] {
+      nav.busy(card ? "backing up..." : "one moment...");
+      if (!backedUp(card)) return;   // also waits for any queued save to land
       markForgotten(true);    // or the next start copies the backup straight back
       SPIFFS.remove("/contacts3"); SPIFFS.remove("/contacts3.bak");
       nav.busy("rebooting");
