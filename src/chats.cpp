@@ -14,6 +14,8 @@ void openChannelRegionScope(const uint8_t* secret16);   // settings_ui.cpp
 #include <Preferences.h>
 
 ConvKey g_openConv;                 // the thread on screen, for notification muting
+class ThreadView;
+static const ThreadView* s_openBy = nullptr;   // whose it is: the same chat can be open twice, one over the other
 
 // Chat text size (Settings > Display > chat text size, GitHub #14). Only the
 // messages themselves grow; names, times and the rest of the screen stay as they
@@ -135,7 +137,7 @@ class ThreadView : public View {
   static constexpr uint16_t MAX_IDS = 200;
 public:
   explicit ThreadView(const ConvKey& k) : _key(k) {
-    g_openConv = k;
+    g_openConv = k; s_openBy = this;
     // Where "new" starts. Captured before marking read, and kept while the
     // thread stays open, so the line doesn't vanish the moment you look.
     if (history.unread(k)) _newAfter = history.readMark(k);
@@ -147,14 +149,14 @@ public:
     if (c && c->type == ADV_TYPE_ROOM && g_node->loginState(c->id.pub_key) == 0)
       g_node->login(c->id.pub_key, "");
   }
-  ~ThreadView() override { if (g_openConv == _key) g_openConv = ConvKey(); }
+  ~ThreadView() override { if (s_openBy == this) { g_openConv = ConvKey(); s_openBy = nullptr; } }
   bool wantsAllKeys() override { return true; }
 
   ContactInfo* contact() {
     return (_key.type == CONV_CONTACT && g_node) ? g_node->contactByPrefix(_key.id, 6) : nullptr;
   }
 
-  void resume() override { g_openConv = _key; if (_compose != draftOf(_key)) { _compose = draftOf(_key); _cur = -1; } refresh(); dirty = true; }
+  void resume() override { g_openConv = _key; s_openBy = this; if (_compose != draftOf(_key)) { _compose = draftOf(_key); _cur = -1; } refresh(); dirty = true; }
 
   void refresh() {
     // The picked message, and the one the page opened at, by what they are and not by
