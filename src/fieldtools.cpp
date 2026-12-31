@@ -592,6 +592,8 @@ static bool s_trail = false;
 static std::vector<TrailPt>* s_pts = nullptr;
 static uint32_t s_trailCheck = 0;
 static double s_walked = 0;
+static double s_farLat = 0, s_farLon = 0;   // fixes far from the trail's end: how many in a row agree
+static uint8_t s_far = 0;
 static char s_trailPath[64] = "";
 static const size_t TRAIL_MAX = 5000;       // ~40 kB in PSRAM; about 75 km at 15 m spacing
 static const double TRAIL_STEP_M = 15;
@@ -604,6 +606,7 @@ static void trailStart() {
   s_pts->clear();
   s_pts->reserve(256);
   s_walked = 0;
+  s_far = 0;
   s_trail = true;
   s_trailCheck = 0;
   if (!openLog("trail", "trail", "time_utc,lat,lon,sats", s_trailPath, sizeof(s_trailPath))) s_trailPath[0] = 0;
@@ -625,9 +628,16 @@ static void trailTick() {
   if (!s_pts->empty()) {
     const TrailPt& p = s_pts->back();
     const double d = metres(p.lat, p.lon, la, lo);
+    if (d <= 2000) s_far = 0;
     if (d < TRAIL_STEP_M) return;
-    if (d > 2000) return;                    // a GPS jump, not a walk
-    s_walked += d;
+    if (d > 2000) {
+      // A GPS jump, not a walk - unless it stays there: a drive or a tunnel without a fix.
+      // Then the trail goes on from here, and the gap isn't counted as walked.
+      s_far = s_far && metres(s_farLat, s_farLon, la, lo) <= 2000 ? s_far + 1 : 1;
+      s_farLat = la; s_farLon = lo;
+      if (s_far < 3) return;
+      s_far = 0;
+    } else s_walked += d;
   }
   if (s_pts->size() >= TRAIL_MAX) s_pts->erase(s_pts->begin() + 1);   // keep the start, drop the oldest after it
   s_pts->push_back({(float)la, (float)lo});
