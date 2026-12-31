@@ -934,7 +934,11 @@ static void takeScreenshot() {
     f.write(row, rowBytes);
   }
   f.close();
-  nav.toast("screenshot saved to sd");
+  f = SD.open(path, FILE_READ);          // the last of it is only written at close(), which reports nothing
+  const bool whole = f && f.size() == fileSize;
+  if (f) f.close();
+  if (!whole) SD.remove(path);
+  nav.toast(whole ? "screenshot saved to sd" : "not saved - sd card full?");
 }
 
 // ---- USB commands ------------------------------------------------------------------------------------
