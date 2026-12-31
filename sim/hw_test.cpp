@@ -257,6 +257,37 @@ static std::string putIn() {
   return out;
 }
 
+// The trail over a gap: a walk, no fix for a drive of some 6 km, and a walk at the other end; then
+// one wild fix 50 km off. "name=number" lines.
+static std::string trailGap() {
+  char out[120];
+  nav.begin(&display, &theme);
+  nav.push(makeHomeView());
+  auto walk = [&](int points) { for (int i = 0; i < points; i++) { gps._fix.lat += 0.0003; gps._fix.updatedAt = millis(); for (int t = 0; t < 5100; t += 100) { sim::advance(100); gps._fix.updatedAt = millis(); field::tick(); } } };
+  auto points = [] { size_t n = 0; field::trail(n); return (int)n; };
+  gps._fix.valid = true; gps._fix.lat = 47.65; gps._fix.lon = -117.42; gps._fix.updatedAt = millis();
+  field::openMenu(); nav.top()->key('b'); nav.top()->press(); nav.top()->press();
+  walk(10);
+  const int before = points();
+  gps._fix.lat += 0.055;
+  walk(20);
+  const int after = points();
+  gps._fix.lat += 0.5; walk(1); gps._fix.lat -= 0.5; 
+  const int wild = points() - after;
+  walk(5);
+  snprintf(out, sizeof(out), "before=%d after=%d wild=%d on=%d", before, after - before, wild, points() - after);
+  return out;
+}
+
+// A downloaded tile and the card.
+static void oneTile() {
+  nav.begin(&display, &theme);
+  nav.push(makeHomeView());
+  app::openMap(47.6588, -117.4260, nullptr);
+  wifi::g_simTiles = 1;
+  for (int i = 0; i < 20; i++) { sim::advance(100); nav.tick(); }
+}
+
 // A card pulled out while it is in use: with the map open, and put back. "name=number" lines.
 static std::string pulled() {
   char out[300];
@@ -476,6 +507,35 @@ static int device(int argc, char** argv) {
       g_node->saveContactsNow();
       g_node->saveChannelsNow();
       history.add(ConvKey::contact(g_node->contacts[0].id.pub_key), 0, ST_RECV, "NEW", "hello", app::now());
+    }
+    else if (!strcmp(s, "export")) r = exportJson();
+    else if (!strcmp(s, "onetile")) oneTile();
+    else if (!strcmp(s, "trailgap")) { static std::string said; said = trailGap(); r = said.c_str(); }
+    else if (!strcmp(s, "clearchat") || !strcmp(s, "clearall")) {      // read to the end, cleared, and the log written again without it
+      const ConvKey k = ConvKey::contact(g_node->contacts[0].id.pub_key);
+      const uint32_t id = history.last(k)->id;
+      history.setRegion(id, "elsewhere");
+      const uint8_t h[1] = {0xAB};
+      history.setRoute(id, h, 1, 1);
+      history.markRead(k);
+      history.saveSides();
+      inwStoreFlush(45000);
+      if (s[5] == 'c') history.clearConv(k); else history.clearAll();
+      history.logBroken();
+      inwStoreFlush(45000);
+    }
+    else if (!strcmp(s, "newafter")) {     // a message in that chat after it
+      const ConvKey k = ConvKey::contact(g_node->contacts[0].id.pub_key);
+      const int before = history.count(k);
+      int unread = 0, odd = 0;
+      for (int i = 0; i < 70; i++) {
+        const uint32_t id = history.add(k, 0, ST_RECV, "NEW", "after the clearing", app::now());
+        if (*history.region(id) || history.route(id)) odd++;
+      }
+      unread = history.unread(k);
+      static char said[48];
+      snprintf(said, sizeof(said), "had=%d unread=%d odd=%d", before, unread, odd);
+      r = said;
     }
     else if (!strcmp(s, "bigtext")) { ui_settings.chatText = 1; ui_settings.save(); }
     else if (!strcmp(s, "state")) writeState();
@@ -1121,6 +1181,51 @@ static void tFiles() {
   check(cards == kept, (std::to_string(kept) + " of " + std::to_string(cards) + " with only the card damaged lost nothing").c_str());
 }
 
+// A chat read to its end and cleared: what comes in it after the next start is new.
+static void tCleared() {
+  printf("messages after a chat was cleared\n");
+  for (const char* how : {"clearchat", "clearall"}) {
+    device("y0", "seeded");
+    start({how});
+    start({"newafter"});
+    check(said() == "had=0 unread=70 odd=0", (std::string(how) + ", a restart, 70 new messages: " + said()).c_str());
+  }
+}
+
+static void tFullCard() {
+  printf("a full card: exports and map tiles\n");
+  auto exports = [] { std::vector<std::string> f; int n = 0; if (host::list(s_dev + "/sd/files/inw", f)) for (auto& x : f) n += x.find("meshcore_config") != std::string::npos; return n; };
+  device("y1", "seeded");
+  const int had = exports();
+  start({"export"});
+  check(said() == "exported 40 contacts to sd" && exports() == had + 1, ("room for it: " + said()).c_str());
+  int bad = 0;
+  std::string worst;
+  for (int room : {0, 100, 3000, 5000, 9000}) {
+    device("y1", "seeded");
+    start({"sdfree=" + std::to_string(room), "export"});
+    if (said().find("exported") == 0 || exports() != had) { bad++; worst = std::to_string(room) + " bytes free: \"" + said() + "\", " + std::to_string(exports() - had) + " file left"; }
+  }
+  check(!bad, ("no room: it says so and leaves no half file " + worst).c_str());
+  const std::string tile = "y1/sd/files/tiles/12/700/1400.jpg";
+  device("y1", "seeded");
+  start({"onetile"});
+  check(host::size(tile) == 200, "a tile is kept on the card");
+  device("y1", "seeded");
+  start({"sdfree=100", "onetile"});
+  check(host::kind(tile) == host::NONE, "...and with no room, half a tile isn't");
+}
+
+static void tTrail() {
+  printf("the trail over a gap in the fixes\n");
+  device("y2", "seeded");
+  start({"trailgap"});
+  const std::string s = said();
+  printf("          %s\n", s.c_str());
+  check(num(s, "before") >= 9 && num(s, "after") >= 12, "it goes on at the other end of a drive with no fix");
+  check(num(s, "wild") == 0 && num(s, "on") >= 4, "one wild fix is left out");
+}
+
 static int tests(int argc, char** argv) {
   s_outDir = argv[1];
   const char* only = argc > 3 ? argv[3] : "";
@@ -1142,6 +1247,7 @@ static int tests(int argc, char** argv) {
   const struct { const char* name; void (*fn)(); } PARTS[] = {
     {"normal", tNormal}, {"erase", tErase}, {"reset", tReset}, {"installer", tInstaller}, {"card", tCard},
     {"alive", tAlive}, {"stalls", tStalls}, {"pulled", tPulled}, {"stuck", tStuck}, {"writer", tWriter}, {"pace", tPace}, {"full", tFull}, {"settings", tSettings}, {"leftover", tLeftover}, {"events", tEvents}, {"cutreset", tCutReset}, {"cutbackup", tCutBackup}, {"cutrestore", tCutRestore}, {"files", tFiles}};
+    {"alive", tAlive}, {"stalls", tStalls}, {"pulled", tPulled}, {"writer", tWriter}, {"pace", tPace}, {"full", tFull}, {"settings", tSettings}, {"cleared", tCleared}, {"fullcard", tFullCard}, {"trail", tTrail}, {"leftover", tLeftover}, {"events", tEvents}, {"cutreset", tCutReset}, {"cutbackup", tCutBackup}, {"cutrestore", tCutRestore}, {"files", tFiles}};
   bool any = false;
   for (auto& p : PARTS) if (!only[0] || !strcmp(only, p.name)) { p.fn(); any = true; }
   if (!any) { printf("no part called %s\n", only); return 2; }

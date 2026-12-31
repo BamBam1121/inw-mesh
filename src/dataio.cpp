@@ -1569,6 +1569,16 @@ static void jsonString(File& f, const char* s) {
   f.print('"');
 }
 
+// Is all of it there? The end of a file is only written at close(), which reports nothing.
+static bool endsWith(const char* path, const char* tail) {
+  const size_t n = strlen(tail);
+  char got[16] = "";
+  File f = SD.open(path, FILE_READ);
+  const bool ok = f && n < sizeof(got) && f.size() >= n && f.seek(f.size() - n) && f.read((uint8_t*)got, n) == n && !memcmp(got, tail, n);
+  if (f) f.close();
+  return ok;
+}
+
 const char* exportJson() {
   static char msg[48];
   if (!g_node) return "node not running";
@@ -1628,8 +1638,10 @@ const char* exportJson() {
     first = false;
     n++;
   }
-  f.print("\n  ]\n}\n");
+  static const char END[] = "\n  ]\n}\n";
+  f.print(END);
   f.close();
+  if (!endsWith(path, END)) { SD.remove(path); return "export failed - sd card full?"; }
   snprintf(msg, sizeof(msg), "exported %u contacts to sd", n);
   return msg;
 }
