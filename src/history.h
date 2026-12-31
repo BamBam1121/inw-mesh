@@ -162,6 +162,10 @@ private:
   bool readUpTo(const ConvKey& k, uint32_t id);   // false: it was already
   void saveReads();
   void loadReads();
+  // A number that is written down somewhere isn't given to a new message: with its own message
+  // gone (a cleared chat, a lost end of the log) the new one would count as read, or show the
+  // region and the route of the old one.
+  void idTaken(uint32_t id) { if (id >= _nextId && id < 0xFFFF0000UL) _nextId = id + 1; }
   void loadRoutes();
   void saveRoutes();
   Route* routeOf(const HistMsg* m) { return _routes ? &_routes[m - _ring] : nullptr; }

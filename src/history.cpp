@@ -407,6 +407,7 @@ void History::loadRegions() {
     const uint8_t n = hd[4];
     if (!n || n >= REGION_LEN || f.read((uint8_t*)name, n) != n) break;
     name[n] = 0;
+    idTaken(id);
     HistMsg* m = find(id);
     if (m) strlcpy(regionOf(m), name, REGION_LEN);
   }
@@ -423,6 +424,7 @@ void History::loadRoutes() {
     memcpy(&id, hd, 4);
     const uint8_t sz = hd[4], n = hd[5];
     if (sz < 1 || sz > 3 || n > Route::MAX || f.read(h, n * sz) != (size_t)(n * sz)) break;
+    idTaken(id);
     HistMsg* m = find(id);
     if (!m) continue;
     Route* r = routeOf(m);
@@ -611,6 +613,7 @@ void History::loadReads() {
   StoreReader f(READS_PATH);
   if (!f) return;
   _readCount = (uint8_t)min<size_t>(f.size() / sizeof(ReadMark), READ_MAX);
-  f.read((uint8_t*)_reads, sizeof(ReadMark) * _readCount);
+  if (f.read((uint8_t*)_reads, sizeof(ReadMark) * _readCount) != sizeof(ReadMark) * _readCount) _readCount = 0;
   f.close();
+  for (uint8_t i = 0; i < _readCount; i++) idTaken(_reads[i].id);
 }

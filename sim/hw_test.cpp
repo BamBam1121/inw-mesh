@@ -1194,17 +1194,21 @@ static void tCleared() {
 
 static void tFullCard() {
   printf("a full card: exports and map tiles\n");
-  auto exports = [] { std::vector<std::string> f; int n = 0; if (host::list(s_dev + "/sd/files/inw", f)) for (auto& x : f) n += x.find("meshcore_config") != std::string::npos; return n; };
-  device("y1", "seeded");
-  const int had = exports();
+  // Those of the seeding go first: its clock stands where ours does, and so would the name.
+  auto exports = [](bool clear = false) {
+    std::vector<std::string> f; int n = 0;
+    if (host::list(s_dev + "/sd/files/inw", f)) for (auto& x : f) if (x.find("meshcore_config") != std::string::npos) { n++; if (clear) host::remove(s_dev + "/sd/files/inw/" + x); }
+    return n;
+  };
+  device("y1", "seeded"); exports(true);
   start({"export"});
-  check(said() == "exported 40 contacts to sd" && exports() == had + 1, ("room for it: " + said()).c_str());
+  check(said() == "exported 40 contacts to sd" && exports() == 1, ("room for it: " + said()).c_str());
   int bad = 0;
   std::string worst;
   for (int room : {0, 100, 3000, 5000, 9000}) {
-    device("y1", "seeded");
+    device("y1", "seeded"); exports(true);
     start({"sdfree=" + std::to_string(room), "export"});
-    if (said().find("exported") == 0 || exports() != had) { bad++; worst = std::to_string(room) + " bytes free: \"" + said() + "\", " + std::to_string(exports() - had) + " file left"; }
+    if (said().find("exported") == 0 || exports()) { bad++; worst = std::to_string(room) + " bytes free: \"" + said() + "\", " + std::to_string(exports()) + " file left"; }
   }
   check(!bad, ("no room: it says so and leaves no half file " + worst).c_str());
   const std::string tile = "y1/sd/files/tiles/12/700/1400.jpg";
