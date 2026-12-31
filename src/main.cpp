@@ -873,7 +873,7 @@ static void onNodeEvent(NodeEvent e, const void* arg) {
       const ConvKey k = ConvKey::channel(ch.channel.secret);
       HistMsg* m = history.last(k);
       if (!m) return;
-      if (ui_settings.ignoreOneChar && strlen(m->text) <= 1) { if (g_openConv == k) history.markRead(k); return; }
+      if (ui_settings.ignoreOneChar && strlen(m->text) <= 1) { if (inView(k)) history.markRead(k); return; }
       if (inView(k)) { history.markRead(k); return; }
       const bool mention = m->flags & HF_MENTION;
       const uint8_t mode = notifyMode(k);
@@ -894,7 +894,7 @@ static void onNodeEvent(NodeEvent e, const void* arg) {
       break;
     case NodeEvent::Failed: {
       HistMsg* m = history.find(*(const uint32_t*)arg);
-      if (m && !(g_openConv == m->conv)) nav.toast("a message was not delivered");
+      if (m && !inView(m->conv)) nav.toast("a message was not delivered");
       break;
     }
     case NodeEvent::LoginOk:   nav.toast(g_node->loginIsAdmin() ? "logged in as admin" : "logged in"); break;
