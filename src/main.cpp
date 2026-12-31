@@ -634,16 +634,16 @@ int app::signalLevel() {
 static uint32_t s_sigAsked = 0, s_sigRise = 0;      // millis | 1; 0 = not running
 bool app::signalAnimating() {
   const uint32_t now = millis();
-  return (s_sigAsked && now - s_sigAsked < 3000) || (s_sigRise && now - s_sigRise < 600);
+  return (s_sigAsked && (int32_t)(now - s_sigAsked) < 3000) || (s_sigRise && (int32_t)(now - s_sigRise) < 600);
 }
 uint8_t app::signalMask() {
   const uint32_t now = millis();
-  if (s_sigAsked && now - s_sigAsked < 3000) {
+  if (s_sigAsked && (int32_t)(now - s_sigAsked) < 3000) {
     static const uint8_t ping[6] = {1, 2, 4, 8, 4, 2};
-    return ping[((now - s_sigAsked) / 110) % 6];
+    return ping[(max<int32_t>(0, now - s_sigAsked) / 110) % 6];
   }
   int n = signalLevel();
-  if (s_sigRise && now - s_sigRise < 600) n = min(n, (int)((now - s_sigRise) / 130));
+  if (s_sigRise && (int32_t)(now - s_sigRise) < 600) n = min(n, max(0, (int)(now - s_sigRise) / 130));
   return (uint8_t)((1 << n) - 1);
 }
 // Keys read while the loop is held up (a screen-change animation runs for half a
@@ -2980,13 +2980,13 @@ void loop() {
     static uint32_t heard = 0;
     if (g_node && g_node->heardAt != heard) { heard = g_node->heardAt; if (!dimmer.asleep()) flow::heard(); }
     if (s_sigAsked && g_node && g_node->heardAt && (int32_t)(g_node->heardAt - s_sigAsked) > 0) { s_sigAsked = 0; s_sigRise = millis() | 1; }
-    if (s_sigAsked && millis() - s_sigAsked >= 3000) { s_sigAsked = 0; nav.statusChanged(); }
+    if (s_sigAsked && (int32_t)(millis() - s_sigAsked) >= 3000) { s_sigAsked = 0; nav.statusChanged(); }
     if (app::signalBars() && app::signalLevel() != lv) {
       if (app::signalLevel() > lv && !s_sigRise) s_sigRise = millis() | 1;
       lv = app::signalLevel();
       nav.statusChanged();
     }
-    if (s_sigRise && millis() - s_sigRise >= 600) { s_sigRise = 0; nav.statusChanged(); }
+    if (s_sigRise && (int32_t)(millis() - s_sigRise) >= 600) { s_sigRise = 0; nav.statusChanged(); }
   }
   {
     static uint32_t asked = 0;

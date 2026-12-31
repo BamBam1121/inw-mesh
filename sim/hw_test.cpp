@@ -1250,8 +1250,7 @@ static int tests(int argc, char** argv) {
   check(leftIn("seeded/flash", false) >= 6 && leftIn("seeded/nvs", false) >= 3 && leftIn("seeded/sd", false) >= 12, "and the search for old data finds it in all three places");
   const struct { const char* name; void (*fn)(); } PARTS[] = {
     {"normal", tNormal}, {"erase", tErase}, {"reset", tReset}, {"installer", tInstaller}, {"card", tCard},
-    {"alive", tAlive}, {"stalls", tStalls}, {"pulled", tPulled}, {"stuck", tStuck}, {"writer", tWriter}, {"pace", tPace}, {"full", tFull}, {"settings", tSettings}, {"leftover", tLeftover}, {"events", tEvents}, {"cutreset", tCutReset}, {"cutbackup", tCutBackup}, {"cutrestore", tCutRestore}, {"files", tFiles}};
-    {"alive", tAlive}, {"stalls", tStalls}, {"pulled", tPulled}, {"writer", tWriter}, {"pace", tPace}, {"full", tFull}, {"settings", tSettings}, {"cleared", tCleared}, {"fullcard", tFullCard}, {"trail", tTrail}, {"leftover", tLeftover}, {"events", tEvents}, {"cutreset", tCutReset}, {"cutbackup", tCutBackup}, {"cutrestore", tCutRestore}, {"files", tFiles}};
+    {"alive", tAlive}, {"stalls", tStalls}, {"pulled", tPulled}, {"stuck", tStuck}, {"writer", tWriter}, {"pace", tPace}, {"full", tFull}, {"settings", tSettings}, {"cleared", tCleared}, {"fullcard", tFullCard}, {"trail", tTrail}, {"leftover", tLeftover}, {"events", tEvents}, {"cutreset", tCutReset}, {"cutbackup", tCutBackup}, {"cutrestore", tCutRestore}, {"files", tFiles}};
   bool any = false;
   for (auto& p : PARTS) if (!only[0] || !strcmp(only, p.name)) { p.fn(); any = true; }
   if (!any) { printf("no part called %s\n", only); return 2; }
