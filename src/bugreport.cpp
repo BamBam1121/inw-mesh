@@ -142,6 +142,8 @@ static String deviceId() {
 // thousand contacts' worth of files that takes over a second. tick() used to do that
 // every minute, and the whole device stood still for it each time.
 static int16_t s_waiting = -1;              // -1: not counted yet
+static volatile uint8_t s_bg = 0;           // 0 idle, 1 posting, 2 landed, 3 didn't
+static bool s_savedMeanwhile = false;       // one was filed while the task was out: what it counted is out of date
 uint8_t waiting() {
   if (!s_mounted) return 0;
   // Not counted yet: the sending task counts them (tick). Counting here meant listing
@@ -168,6 +170,7 @@ static bool save(const String& json) {
   f.close();
   if (!ok) SPIFFS.remove(path);
   else if (s_waiting >= 0) s_waiting++;
+  if (ok && s_bg) s_savedMeanwhile = true;
   return ok;
 }
 
@@ -355,7 +358,6 @@ static bool post(const String& body, const char* url = URL) {
 // ten at the speed the chip idles at with the screen dark), and from the loop that was
 // the screen and the radio frozen for it. It runs in a task of its own; tick() picks
 // the result up.
-static volatile uint8_t s_bg = 0;           // 0 idle, 1 posting, 2 landed, 3 didn't
 static String s_bgBody, s_bgPath;           // what is being posted; the stored report it is ("" for the check-in)
 static const char* s_bgUrl = URL;
 bool posting() { return s_bg == 1; }
@@ -448,7 +450,8 @@ void tick() {
     } else {                                            // a stored report: the task has dealt with the file
       const uint8_t r = landed ? 2 : s_bgResult;
       if (r == 2) { s_sent++; Serial.printf("[report] sent %s\n", s_bgPath.c_str()); }
-      s_waiting = r == 3 ? s_bgCount : (int16_t)max(0, (int)s_bgCount - 1);
+      s_waiting = s_savedMeanwhile ? (int16_t)-1 : r == 3 ? s_bgCount : (int16_t)max(0, (int)s_bgCount - 1);
+      s_savedMeanwhile = false;
     }
     s_bgBody = String();
     return;
