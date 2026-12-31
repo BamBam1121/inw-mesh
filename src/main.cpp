@@ -839,6 +839,13 @@ static void alert(const char* title, const char* text, AlertKind kind, bool sile
   ext::alert();
 }
 
+// This chat is being looked at: open, the screen lit, and not under the lock face. Under it, lit
+// for ten seconds by the message before, the next one was marked read, that one with it, without
+// a sound.
+static bool inView(const ConvKey& k) {
+  return g_openConv == k && !dimmer.asleep() && !(nav.top() && nav.top()->isLock());
+}
+
 static void onNodeEvent(NodeEvent e, const void* arg) {
   switch (e) {
     case NodeEvent::DirectMsg:
@@ -847,8 +854,7 @@ static void onNodeEvent(NodeEvent e, const void* arg) {
       const ConvKey k = ConvKey::contact(c->id.pub_key);
       HistMsg* m = history.last(k);
       if (!m) return;
-      const bool open = g_openConv == k && !dimmer.asleep();
-      if (open) { history.markRead(k); if (ui_settings.keyHaptics) haptic.tick(); return; }
+      if (inView(k)) { history.markRead(k); if (ui_settings.keyHaptics) haptic.tick(); return; }
       const bool room = e == NodeEvent::RoomMsg;
       const uint8_t mode = notifyMode(k);
       if (mode == NM_MUTED) return;
@@ -868,7 +874,7 @@ static void onNodeEvent(NodeEvent e, const void* arg) {
       HistMsg* m = history.last(k);
       if (!m) return;
       if (ui_settings.ignoreOneChar && strlen(m->text) <= 1) { if (g_openConv == k) history.markRead(k); return; }
-      if (g_openConv == k && !dimmer.asleep()) { history.markRead(k); return; }
+      if (inView(k)) { history.markRead(k); return; }
       const bool mention = m->flags & HF_MENTION;
       const uint8_t mode = notifyMode(k);
       if (mode == NM_MUTED) return;
