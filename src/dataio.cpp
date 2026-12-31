@@ -857,18 +857,19 @@ void keepEssentials() {
 // A save the background writer gave up on (flash full, or it wouldn't write): MeshCore
 // takes it as done, so what changed stayed in memory only until the next change. Said in
 // the log, and tried again after 3 minutes.
-static uint8_t s_failed = 0;             // 1 contacts, 2 channels, 4 settings
-static uint8_t s_fails[3] = {0};         // failures in a row, a file at a time: small files still fit where contacts don't
+static uint8_t s_failed = 0;             // 1 contacts, 2 channels, 4 settings, 8 the copy of the screen's settings
+static uint8_t s_fails[4] = {0};         // failures in a row, a file at a time: small files still fit where contacts don't
 static uint8_t s_failTell = 0;           // the ones to say out loud, same bits
 static uint32_t s_saveFailedAt = 0;
 static int savedFile(const char* path) {
-  return !strcmp(path, "/contacts3") ? 0 : !strcmp(path, "/channels2") ? 1 : !strcmp(path, "/prefs.json") ? 2 : -1;
+  return !strcmp(path, "/contacts3") ? 0 : !strcmp(path, "/channels2") ? 1 : !strcmp(path, "/prefs.json") ? 2 : !strcmp(path, "/ui.bin") ? 3 : -1;
 }
 void inwStoreFailed(const char* path) {
   logs.add(LOG_WARN, "not saved: %s, trying again", path);
   const int f = savedFile(path);
   if (f < 0) return;
   s_failed |= 1 << f;
+  if (f == 3) UiSettings::mirrorFailed();
   s_saveFailedAt = millis();
   // Once is tried again without a word. Twice, and whoever carries it should know: a pager
   // went on for days with its contacts not being saved, and only the log said so.
@@ -888,6 +889,7 @@ static void retryFailedSaves() {
   if (f & 1) g_node->saveContactsNow();
   if (f & 2) g_node->saveChannelsNow();
   if (f & 4) g_node->savePrefsNow();
+  if (f & 8) ui_settings.saveMirror();
 }
 
 static volatile bool s_keepDue = false;

@@ -98,6 +98,7 @@ struct UiSettings {
   bool mirrorSame();                        // that copy is up to date (reads flash: not from the loop)
   void keepSane();                          // nothing out of its range, whatever was read
   void saveMirror();                        // copy beside the mesh stores
+  static void mirrorFailed();          // it did not get there after all: the next saveMirror() writes
   static bool mirrorWins();    // that is what happened at this start
   bool adoptMirror();          // the flash copy over what NVS gave (it refused a change)
   bool cameFromNvs();                       // false when NVS came up empty

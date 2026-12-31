@@ -136,9 +136,11 @@ bool UiSettings::adoptMirror() {
 // Same bytes as the NVS blob, one version byte in front. Only written when it
 // changed: the mirror is flash too, and save() runs on every settings edit.
 bool inwQueueReplace(const char* path, const uint8_t* data, size_t len);   // tools/patch_meshcore.py
+static bool s_haveMirror = false;           // what was last handed over for it is on flash, or on its way
+void UiSettings::mirrorFailed() { s_haveMirror = false; }
 void UiSettings::saveMirror() {
   static uint8_t last[sizeof(UiSettings) + 1];
-  static bool have = false;
+  bool& have = s_haveMirror;
   uint8_t buf[sizeof(UiSettings) + 1];
   buf[0] = VERSION;
   memcpy(buf + 1, this, sizeof(UiSettings));

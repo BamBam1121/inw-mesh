@@ -11,6 +11,7 @@
 #include "crashnote.h"
 #include "logstore.h"
 #include "app.h"
+#include "settings.h"      // the theme: it says which start-up tune played
 #include "netwifi.h"
 #include "ota.h"           // ota::checking()
 #include "backlight.h"     // dimmer.idleFor(): send in a gap, not mid-scroll
@@ -325,10 +326,10 @@ void begin() {
   free(s);
   j += ",\"log\":\"";
   if (noted) {
-    char b[176], stacks[80];
+    char b[240], stacks[80];
     note->stacks(stacks, sizeof(stacks));
-    snprintf(b, sizeof(b), "[%s, core %u%s, %lu s after start%s]\n", note->reason, note->core,
-             note->inInterrupt ? ", in an interrupt" : "", (unsigned long)note->atS, stacks);
+    snprintf(b, sizeof(b), "[%s, core %u%s, %lu s after start%s, theme %u]\n", note->reason, note->core,
+             note->inInterrupt ? ", in an interrupt" : "", (unsigned long)note->atS, stacks, (unsigned)ui_settings.themeId);
     jsonEscape(j, String(b));
   }
   jsonEscape(j, s_prev.length() ? s_prev : String("(the log didn't survive: the power was cut)"));

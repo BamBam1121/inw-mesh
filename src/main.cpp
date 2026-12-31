@@ -344,11 +344,13 @@ void app::reboot() {
   battSave(true);
   archive::flush();              // or messages that left history with the screen lit are in neither place
   field::saveLog();
+  // Before the contacts: the copy of these on flash is queued, it is the one that counts when NVS
+  // won't take them, and a full store can be longer at the contacts than a restart waits.
+  ui_settings.save();
   if (g_node) {
-    if (g_node->hasPendingWork()) g_node->saveContactsNow();   // contact saves are batched; don't drop one
     g_node->savePrefsNow();
+    if (g_node->hasPendingWork()) g_node->saveContactsNow();   // contact saves are batched; don't drop one
   }
-  ui_settings.save();            // before the wait: the copy of it on flash is queued, and is the one that counts when NVS won't take it
   inwStoreFlush(45000);          // 300 kB of contacts on a store full of deleted pages; mostly it is a second or two
   delay(200); ESP.restart();
 }
@@ -375,11 +377,13 @@ bool app::powerOff(const char* why) {
   const bool show = !dimmer.asleep();
   archive::flush();
   field::saveLog();
-  if (g_node) {
-    if (g_node->hasPendingWork()) g_node->saveContactsNow();
-    g_node->savePrefsNow();
-  }
+  // Before the contacts: the copy of these on flash is queued, it is the one that counts when NVS
+  // won't take them, and a full store can be longer at the contacts than a restart waits.
   ui_settings.save();
+  if (g_node) {
+    g_node->savePrefsNow();
+    if (g_node->hasPendingWork()) g_node->saveContactsNow();
+  }
   if (show) powerOffShow();                   // runs the storage flush while it animates
   else inwStoreFlush(45000);
   battSave(true);                            // the battery count, for when it comes back on
@@ -965,11 +969,13 @@ static void clearForceDownloadBoot() { REG_WRITE(RTC_CNTL_OPTION1_REG, 0); }
 void app::rebootToFlashMode() {
   archive::flush();
   field::saveLog();
-  if (g_node) {
-    if (g_node->hasPendingWork()) g_node->saveContactsNow();
-    g_node->savePrefsNow();
-  }
+  // Before the contacts: the copy of these on flash is queued, it is the one that counts when NVS
+  // won't take them, and a full store can be longer at the contacts than a restart waits.
   ui_settings.save();
+  if (g_node) {
+    g_node->savePrefsNow();
+    if (g_node->hasPendingWork()) g_node->saveContactsNow();
+  }
   inwStoreFlush(45000);
   Serial.println("[INW] restarting into usb flash mode");
   Serial.flush();

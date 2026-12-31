@@ -200,10 +200,12 @@ static bool inwStoreStep() {
   uint8_t* app = nullptr; size_t appLen = 0; char appPath[24] = "";
   xSemaphoreTake(inw_mx, portMAX_DELAY);
   bool logQueued = false;               // the whole log is to be written again: records go after it, not before
-  for (auto& q : inw_q) if (q.buf) {
-    if (!job.buf && inwJobMayGo(q)) { job = q; q = InwJob{}; strlcpy(inw_now, job.path, sizeof(inw_now)); }
-    else if (!strcmp(q.path, inw_app_path)) logQueued = true;
-  }
+  // The smallest first: before a restart the settings are not to wait behind 300 kB of contacts,
+  // which can take longer than the restart does.
+  InwJob* next = nullptr;
+  for (auto& q : inw_q) if (q.buf && inwJobMayGo(q) && (!next || q.len < next->len)) next = &q;
+  for (auto& q : inw_q) if (q.buf && &q != next && !strcmp(q.path, inw_app_path)) logQueued = true;
+  if (next) { job = *next; *next = InwJob{}; strlcpy(inw_now, job.path, sizeof(inw_now)); }
   // Pending history records: take them all and append in one open. They matter: at most a
   // minute's wait. (What waits longer stays in the queue, not in the way of what may go.)
   if (!job.buf && inw_app_len && !logQueued && (!inw_user_busy || millis() - inw_app_at >= INW_LOG_HOLD_MS)) {
