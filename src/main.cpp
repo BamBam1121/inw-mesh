@@ -347,15 +347,17 @@ void app::reboot() {
     if (g_node->hasPendingWork()) g_node->saveContactsNow();   // contact saves are batched; don't drop one
     g_node->savePrefsNow();
   }
+  ui_settings.save();            // before the wait: the copy of it on flash is queued, and is the one that counts when NVS won't take it
   inwStoreFlush(45000);          // 300 kB of contacts on a store full of deleted pages; mostly it is a second or two
-  ui_settings.save(); delay(200); ESP.restart();
+  delay(200); ESP.restart();
 }
 // For after contacts were deleted on purpose: saving the ones still in memory
 // would write straight back what was just forgotten.
 void app::rebootDiscard() {
   field::saveLog();
+  ui_settings.save();            // before the wait, as above
   inwStoreFlush(45000);          // 300 kB of contacts on a store full of deleted pages; mostly it is a second or two
-  ui_settings.save(); delay(200); ESP.restart();
+  delay(200); ESP.restart();
 }
 
 // ---- power off -----------------------------------------------------------------
@@ -966,8 +968,8 @@ void app::rebootToFlashMode() {
     if (g_node->hasPendingWork()) g_node->saveContactsNow();
     g_node->savePrefsNow();
   }
-  inwStoreFlush(45000);
   ui_settings.save();
+  inwStoreFlush(45000);
   Serial.println("[INW] restarting into usb flash mode");
   Serial.flush();
   delay(200);
