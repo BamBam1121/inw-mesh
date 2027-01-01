@@ -23,6 +23,8 @@
 #include "sleep_deadline.h"
 #include "battery_schedule.h"
 #include "notify.h"
+#include "matches.h"
+#include "tableview.h"
 #include "statusbar.h"
 #include "ota.h"
 #include <fcntl.h>
@@ -863,6 +865,18 @@ static void onNodeEvent(NodeEvent e, const void* arg) {
       const ConvKey k = ConvKey::contact(c->id.pub_key);
       HistMsg* m = history.last(k);
       if (!m) return;
+      // A move in a game with them (matches.h, tableview.h): the board takes it, whoever may be told of it.
+      char said[96] = "";
+      uint32_t game = 0;
+      const bool dm = e == NodeEvent::DirectMsg;
+      const bool move = dm && match::received(*c, m->text, said, sizeof(said), game);
+      const bool board = dm && !move && table::received(*m, said, sizeof(said), game);
+      if ((move && match::watching(c->id.pub_key, game)) || (board && table::watching(k, game))) {
+        if (history.unread(k) == 1) history.markRead(k);
+        if (ui_settings.keyHaptics) haptic.tick();
+        nav.invalidate();
+        return;
+      }
       if (inView(k)) { history.markRead(k); if (ui_settings.keyHaptics) haptic.tick(); return; }
       const bool room = e == NodeEvent::RoomMsg;
       const uint8_t mode = notifyMode(k);
@@ -871,7 +885,8 @@ static void onNodeEvent(NodeEvent e, const void* arg) {
       if (mode == NM_DEFAULT && (room ? !ui_settings.notifyRoom : !ui_settings.notifyDM)) return;
       char text[200];
       if (room) snprintf(text, sizeof(text), "%s: %s", m->sender, m->text);
-      else strlcpy(text, m->text, sizeof(text));
+      else if ((move || board) && *said) strlcpy(text, said, sizeof(text));
+      else if (!match::wordsOf(m->text, text, sizeof(text))) strlcpy(text, m->text, sizeof(text));
       alert(c->name, text, room ? AlertKind::Msg : AlertKind::Dm, mode == NM_SILENT);
       break;
     }
@@ -884,7 +899,13 @@ static void onNodeEvent(NodeEvent e, const void* arg) {
       if (!m) return;
       if (ui_settings.ignoreOneChar && strlen(m->text) <= 1) { if (inView(k)) history.markRead(k); return; }
       if (inView(k)) { history.markRead(k); return; }
-      const bool mention = m->flags & HF_MENTION;
+      // A board game's message: told of when it asks for players, or is mine. Others' moves are only in the chat.
+      char said[96] = "";
+      uint32_t game = 0;
+      const bool board = table::received(*m, said, sizeof(said), game);
+      if (board && table::watching(k, game)) { if (history.unread(k) == 1) history.markRead(k); nav.invalidate(); return; }
+      if (board && !*said) return;
+      const bool mention = (m->flags & HF_MENTION) || (board && !strstr(said, "wants to play"));
       const uint8_t mode = notifyMode(k);
       if (mode == NM_MUTED) return;
       if (mode == NM_MENTIONS && !mention) return;
@@ -894,7 +915,7 @@ static void onNodeEvent(NodeEvent e, const void* arg) {
       }
       char title[48], text[200];
       snprintf(title, sizeof(title), "%s%s", ch.name, mention ? "  @you" : "");
-      snprintf(text, sizeof(text), "%s: %s", m->sender, m->text);
+      snprintf(text, sizeof(text), board ? "%s %s" : "%s: %s", m->sender, board ? said : m->text);
       alert(title, text, mention ? AlertKind::Mention : AlertKind::Msg, mode == NM_SILENT);
       break;
     }

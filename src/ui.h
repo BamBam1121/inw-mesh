@@ -3,6 +3,12 @@
 // when marked dirty, since the panel shares its bus with the radio and SD.
 
 #pragma once
+#ifndef BOARD_HAS_TOUCH
+#define BOARD_HAS_TOUCH 0
+#endif
+#ifndef BOARD_KEYS_ONLY
+#define BOARD_KEYS_ONLY 0
+#endif
 #include <Arduino.h>
 #include <functional>
 #include <vector>
@@ -95,6 +101,10 @@ public:
   virtual void beforeBands() {}                          // what all its rows have in common
   virtual void band(Canvas& g, int y, int rows) {}       // row 0 of g is row y of the screen
   virtual bool wantsAllKeys() { return false; }  // don't treat letters as shortcuts
+  // The T-Deck's ball and the M9's menu key: nothing here calls them but the screens that are
+  // the same on all three (matches.cpp, tableview.cpp).
+  virtual bool roll(int dx, int dy) { return false; }
+  virtual bool menuKey() { return false; }
   bool dirty = true;
 };
 
@@ -267,6 +277,7 @@ public:
   // Rebuild hook: called on resume so rows reflect state changed by children.
   std::function<void(MenuView&)> rebuild;
   void resume() override;
+  bool popup = false;                     // the T-Deck's: a small window there, a screen here
   uint32_t refreshMs = 1000;              // live values refresh this often
 
 protected:

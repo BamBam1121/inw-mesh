@@ -3,6 +3,7 @@
 #include "selfcli.h"
 #include "history.h"
 #include "notify.h"
+#include "matches.h"
 #include "clip.h"
 #include <esp_heap_caps.h>
 #include <algorithm>
@@ -522,6 +523,7 @@ static void buildContact(MenuView& m, const uint8_t* pubIn) {
   const uint8_t type = c->type;
   const bool infra = type == ADV_TYPE_REPEATER || type == ADV_TYPE_ROOM;
   if (type != ADV_TYPE_REPEATER) m.action(type == ADV_TYPE_ROOM ? "open room" : "send message", [pub] { app::openThreadForContact(pub); });
+  if (type == ADV_TYPE_CHAT) m.submenu("play a game", [pub] { match::openWith(pub); });
   if (infra) {
     m.action("log in + console", [pub] {
       if (g_node && g_node->loginState(pub) == 2) nav.push(new TerminalView(pub));

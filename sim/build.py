@@ -31,14 +31,14 @@ if not LGFX:
     sys.exit("LovyanGFX isn't here yet: build any firmware environment once (pio run -e %s)" % ENV)
 
 # The firmware files the simulator runs. Everything else is stubbed in sim/.
-FIRMWARE = ["ui.cpp", "home.cpp", "games.cpp", "camerashy.cpp", "gamesound.cpp", "quips.cpp", "regional.cpp", "settings.cpp", "history.cpp", "regions.cpp",
+FIRMWARE = ["ui.cpp", "home.cpp", "games.cpp", "matches.cpp", "tableview.cpp", "camerashy.cpp", "gamesound.cpp", "quips.cpp", "regional.cpp", "settings.cpp", "history.cpp", "regions.cpp",
             "chats.cpp", "notify.cpp", "fx.cpp", "flow.cpp", "fx_motion.cpp", "fx_squatch.cpp", "fx_blocks.cpp", "fx_hero.cpp",
             "fx_aurora.cpp", "fx_halloween.cpp", "fx_squatchmas.cpp", "fx_virus.cpp", "bootscreen.cpp", "themestore.cpp",
             "dataio.cpp", "archive.cpp", "history_rescue.cpp", "selfcli.cpp"]
 SIM = ["sim_stubs.cpp", "sim_main.cpp", "serve_net.cpp",
        "walk.cpp", "walk_probe.cpp", "walk_data.cpp", "walk_stubs.cpp", "walk_host.cpp",
        "hw_host.cpp", "hw_fs.cpp", "hw_nvs.cpp", "hw_node.cpp", "hw_events.cpp", "hw_test.cpp",   # simulated storage (hw.h)
-       "games_demo.cpp", "shy_test.cpp", "lists_test.cpp", "sound_test.cpp", "worn_test.cpp", "test_crash.cpp", "asked_test.cpp", "map_test.cpp", "faults_test.cpp"]
+       "games_demo.cpp", "shy_test.cpp", "lists_test.cpp", "match_test.cpp", "chan_test.cpp", "sound_test.cpp", "worn_test.cpp", "test_crash.cpp", "asked_test.cpp", "map_test.cpp", "faults_test.cpp"]
 # The board's own screens (src/tdeck, src/m9); the pager build doesn't have them.
 BOARD_UI = [] if BOARD == "pager" else ["dashboard.cpp", "hwcheck.cpp"]
 # Firmware screens with more behind them (stubs in sim_stubs.cpp and walk_stubs.cpp).

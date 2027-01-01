@@ -442,6 +442,8 @@ int gameRules();
 int mapTest(void (*save)(Canvas&, const char*));     // map_test.cpp
 int shyTest(void (*shot)(const char*));      // shy_test.cpp
 int shyPics(void (*shot)(const char*), int theme);
+int chanTest(void (*shot)(const char*));     // chan_test.cpp
+int matchTest(void (*shot)(const char*));    // match_test.cpp
 int listsTest(void (*shot)(const char*));    // lists_test.cpp
 int main(int argc, char** argv) {
   // None of them may be left running on the machine it is tried on. ("serve" is for a person to use.)
@@ -672,6 +674,8 @@ int main(int argc, char** argv) {
     return wrong || !touched;
   }
   if (argc > 2 && !strcmp(argv[2], "saves")) return gameSaves(shot);
+  if (argc > 2 && !strcmp(argv[2], "chan")) { populateHistory(); return chanTest(shot); }
+  if (argc > 2 && !strcmp(argv[2], "match")) { populateHistory(); return matchTest(shot); }
   if (argc > 2 && !strcmp(argv[2], "lists")) { populateHistory(); return listsTest(shot); }
   if (argc > 2 && !strcmp(argv[2], "rules")) return gameRules();
   if (argc > 2 && !strcmp(argv[2], "asked")) { populateHistory(); return askedTest(shot); }

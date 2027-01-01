@@ -8,6 +8,9 @@
 #include "archive.h"
 void openChannelRegionScope(const uint8_t* secret16);   // settings_ui.cpp
 #include "notify.h"
+#include "matches.h"
+#include "tables.h"
+#include "tableview.h"
 #include "fx.h"
 #include "flow.h"
 #include "clip.h"
@@ -127,6 +130,11 @@ static void keepDraft(const ConvKey& k, const String& text) {
   if (!text.length()) return;
   if (s_drafts.size() >= 24) s_drafts.erase(s_drafts.begin());
   s_drafts.push_back({k, text});
+}
+
+// A game's message is shown without the board it ends with (matchrules.h, tables.h).
+static const char* shownText(const HistMsg& m, char* b, size_t cap) {
+  return table::wordsOf(m.text, b, cap) || (m.conv.type == CONV_CONTACT && match::wordsOf(m.text, b, cap)) ? b : m.text;
 }
 
 // The day a message falls on here, counted in days; -1: its time isn't known.
@@ -567,8 +575,8 @@ private:
     const Theme& t = nav.theme();
     const bool out = m.flags & HF_OUT;
     const bool showName = !out && (_key.type == CONV_CHANNEL || (m.flags & HF_ROOM));
-    char text[200];
-    sanitize(m.text, text, sizeof(text));
+    char text[200], words[160];
+    sanitize(shownText(m, words, sizeof(words)), text, sizeof(text));
     uint16_t st[12]; uint8_t ln[12];
     const int maxW = chatBubbleMax();
     g.setFont(chatFont());
@@ -583,8 +591,10 @@ private:
     if (showName) sanitize(m.sender, name, sizeof(name));
     const int metaW = g.textWidth(meta);
     const int nameW = showName ? richWidth(g, name) : 0;
-    const int w = min(maxW, max(max(textW, metaW), nameW) + 16);
-    const int h = 8 + (showName ? 17 : 0) + nl * lh + 16;
+    char play[12];
+    const bool game = table::button(m, play, sizeof(play));
+    const int w = min(maxW, max(max(max(textW, metaW), nameW), game ? 84 : 0) + 16);
+    const int h = 8 + (showName ? 17 : 0) + nl * lh + 16 + (game ? 28 : 0);
     if (measureOnly) return h;
     const int x = out ? L::W - 8 - w : 8;
     const int y = bottomY - h;
@@ -613,6 +623,7 @@ private:
     }
     richEmojiDrop(0);
     g.setFont(&fonts::Font2);
+    if (game) { drawPill(g, x + 8, ty + 1, 84, 24, play[0] == 'P' ? t.green : t.panel, play[0] == 'P' ? t.bg : t.txt, play); ty += 28; }
     g.setTextColor(m.status == ST_FAILED ? t.red : t.dim, bg);
     g.drawString(meta, x + w - 8 - metaW, ty);
     notePos(m.id, x + w - 12, ty + 7);                // where its effects go: the status line
@@ -623,8 +634,8 @@ private:
     const Theme& t = nav.theme();
     const bool out = m.flags & HF_OUT;
     char text[220];
-    char body[200];
-    sanitize(m.text, body, sizeof(body));
+    char body[200], words[160];
+    sanitize(shownText(m, words, sizeof(words)), body, sizeof(body));
     char who[28];
     sanitize(out ? "me" : (m.sender[0] ? m.sender : "?"), who, sizeof(who));
     snprintf(text, sizeof(text), "%s> %s", who, body);
@@ -637,7 +648,9 @@ private:
     const int metaW = g.textWidth(meta);
     g.setFont(chatFont());
     const int nl = wrapText(g, text, L::W - max(90, metaW + 22), st, ln, 12);
-    const int h = nl * lh + 2;
+    char play[12];
+    const bool game = table::button(m, play, sizeof(play));
+    const int h = nl * lh + 2 + (game ? 27 : 0);
     if (measureOnly) { g.setFont(&fonts::Font2); return h; }
     const int y = bottomY - h;
     if (y + h <= _lo || y >= _hi) { g.setFont(&fonts::Font2); notePos(m.id, L::W - 16, y + 8); return h; }
@@ -649,6 +662,7 @@ private:
     }
     richEmojiDrop(0);
     g.setFont(&fonts::Font2);
+    if (game) drawPill(g, 8, y + 1 + nl * lh, 84, 24, play[0] == 'P' ? t.green : t.panel, play[0] == 'P' ? t.bg : t.txt, play);
     g.setTextColor(m.status == ST_FAILED ? t.red : t.dim, selected ? t.focus : t.bg);
     g.drawString(meta, L::W - 8 - metaW, y + 1);
     notePos(m.id, L::W - 16, y + 8);
@@ -1072,6 +1086,15 @@ static void openMessageActions(ThreadView* tv, uint32_t id) {
   const bool out = msg->flags & HF_OUT;
   const String sender = msg->sender;
   auto* m = new MenuView("Message");
+  char play[12];
+  if (table::button(*msg, play, sizeof(play))) m->submenu(play[0] == 'P' ? "play" : "open the game", [id] { nav.pop(); if (const HistMsg* x = history.find(id)) table::openFrom(*x); });
+  else if (ContactInfo* p = tv->key().type == CONV_CONTACT && g_node ? g_node->contactByPrefix(tv->key().id, 6) : nullptr)
+    if (match::has(p->id.pub_key, msg->text)) {
+      uint8_t pub[32];
+      memcpy(pub, p->id.pub_key, 32);
+      const String t = msg->text;
+      m->submenu("open the game", [pub, t] { nav.pop(); match::openFrom(pub, t.c_str()); });
+    }
   if (!out && sender.length()) {
     m->action("reply with @mention", [tv, sender] {
       nav.pop();
@@ -1095,6 +1118,17 @@ static void openMessageActions(ThreadView* tv, uint32_t id) {
     while (n > 0 && n < (int)text.length() && ((uint8_t)text[n] & 0xC0) == 0x80) n--;      // not half an emoji
     nav.pop(); tv->putBefore("\"" + text.substring(0, n) + "\" ");
   });
+  // Starting one from here too: inside a chat the wheel held down pastes, its own menu is in the list.
+  {
+    const ConvKey k = tv->key();
+    ContactInfo* p = k.type == CONV_CONTACT && g_node ? g_node->contactByPrefix(k.id, 6) : nullptr;
+    if (k.type == CONV_CHANNEL) m->submenu("play a game", [k] { nav.pop(); table::openWith(k); });
+    else if (p && p->type == ADV_TYPE_CHAT) {
+      uint8_t pub[32];
+      memcpy(pub, p->id.pub_key, 32);
+      m->submenu("play a game", [pub] { nav.pop(); match::openWith(pub); });
+    }
+  }
   m->action("copy text", [text] { nav.pop(); clip::copy(text, "message"); });
   // Someone's public key in it (or a contact link from the app): add them from here.
   clip::FoundKey fk;
@@ -1210,6 +1244,7 @@ static void openChatMenu(const ConvKey& k) {
     memcpy(pub, c->id.pub_key, 32);
     m->toggle("favourite", [pub] { ContactInfo* x = g_node->contact(pub); return x && (x->flags & 1); },
               [pub] { g_node->toggleFavourite(pub); });
+    if (c->type == ADV_TYPE_CHAT) m->submenu("play a game", [pub] { nav.pop(); match::openWith(pub); });
     m->submenu("contact details", [pub] { app::openContactDetail(pub); });
     m->action("copy public key", [pub] { char h[65]; mesh::Utils::toHex(h, pub, 32); nav.pop(); clip::copy(h, "public key"); });
   }
@@ -1219,6 +1254,7 @@ static void openChatMenu(const ConvKey& k) {
   if (idx >= 0 && g_node->getChannel(idx, ch)) {
     uint8_t s[16];
     memcpy(s, ch.channel.secret, 16);
+    m->submenu("play a game", [k] { nav.pop(); table::openWith(k); });
     m->action("copy channel key", [s] { char h[33]; mesh::Utils::toHex(h, s, 16); nav.pop(); clip::copy(h, "channel key"); });
   }
   if (history.last(k)) m->action("clear messages", [k] {

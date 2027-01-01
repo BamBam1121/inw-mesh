@@ -251,8 +251,10 @@ public:
   ChannelDetails channels[MAX_GROUP_CHANNELS];
   NodePrefs _prefs;
 
-  bool sendDM(const uint8_t*, const char*, uint32_t) { return true; }
-  bool sendChannel(uint8_t, const char*, uint32_t) { return true; }
+  void (*onDM)(const uint8_t* pub, const char* text, uint32_t histId) = nullptr;      // tests that want to see what is sent
+  void (*onChan)(uint8_t, const char*, uint32_t) = nullptr;
+  bool sendDM(const uint8_t* pub, const char* text, uint32_t id) { if (onDM) onDM(pub, text, id); return true; }
+  bool sendChannel(uint8_t i, const char* t, uint32_t id) { if (onChan) onChan(i, t, id); return true; }
   bool resendDM(const uint8_t*, const char*, uint32_t) { return true; }
   bool login(const uint8_t*, const char*) { return true; }
   uint8_t loginState(const uint8_t*) const { return 0; }

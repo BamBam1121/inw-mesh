@@ -6,6 +6,7 @@
 //   pager   the wheel and its press, or w a s d
 #include "gameview.h"
 #include "camerashy.h"
+#include "matches.h"
 
 namespace {
 
@@ -1227,5 +1228,6 @@ void openGames() {
   m->action("Squatch Blocks", [] { nav.push(new BlocksGame()); });
   m->action("Rockslide", [] { nav.push(new RocksGame()); });
   m->action("Camera Shy", [] { openCameraShy(); });
+  m->submenu("With a friend, over the mesh", [] { match::openList(); }, []() -> String { const int n = match::waiting(); return n ? String(n) + " waiting" : String(); });
   nav.push(m);
 }
