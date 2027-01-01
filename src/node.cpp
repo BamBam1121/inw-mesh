@@ -886,6 +886,9 @@ void InwNode::logRx(mesh::Packet* packet, int len, float score) {
   }
 }
 
+// The BLE interface reads the same preference regardless of how it was changed.
+const char* inwBleNodeName() { return g_node->getNodePrefs()->node_name; }
+
 // ---- bring-up ----------------------------------------------------------------------------
 bool nodeBegin() {
   if (!radio_init()) return false;
