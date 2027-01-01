@@ -32,6 +32,7 @@ inline const char* parse(const char* text, Msg& m) {
   int with = -1;
   const char* at = text ? strrchr(text, '[') : nullptr;
   if (at && strnlen(text, 200) <= 160 && (at = strchr(at, '=')) && strlen(at) > 4) {
+    if (strchr(at + 4, '=')) return nullptr;         // one only: a text full of them would go as deep as it is long
     with = 0;
     for (int i = 1; i <= 3; i++) { const int v = hexOf(at[i]); if (v < 0) return nullptr; with = with << 4 | v; }
     const size_t n = (size_t)(at - text);
@@ -148,11 +149,15 @@ inline bool hear(Game& g, const Msg& m, const char* who, bool mine) {
   // The one x plays with, whose answer came here second or not at all: it is theirs, not the first one's.
   if (by == O && g.with >= 0 && !*g.o && markOf(who) == g.with && !is(X) && m.s.n <= g.s.n) { set(O); return true; }
   if (m.s.n <= g.s.n || over(g)) return false;                     // a repeat, late, or a second answer to the invitation
-  const bool next = follows(g.s, m.s);
   if (*named(by) || g.me == by) { if (!is(by)) return false; }      // that side is someone else's
   else if (is(3 - by)) return false;                               // nobody plays against themself
   else if (by == O && g.with >= 0 && markOf(who) != g.with) return false;
   const bool other = by == X && m.with >= 0 && *g.o && markOf(g.o) != m.with;      // x plays with someone else
+  // Who plays knows every move, so only the next one can come: no board from nowhere ends my game or
+  // takes my turn. Who watches may have missed some, but the first answer is move 2.
+  if (!other && g.me && m.s.n != g.s.n + 1) return false;
+  if (by == O && g.s.n == 1 && m.s.n != 2) return false;
+  const bool next = m.s.n == g.s.n + 1 && follows(g.s, m.s);
   if (other) {
     if (g.me == O) { g.me = NONE; g.late = true; }
     g.o[0] = 0;

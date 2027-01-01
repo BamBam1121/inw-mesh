@@ -11,5 +11,6 @@ bool openFrom(const HistMsg& m);                     // the game that message be
 // A message has come. True: a game's. `say` is what to tell of it, "" when it is between others.
 bool received(const HistMsg& m, char* say, size_t cap, uint32_t& id);
 void open(const ConvKey& k, uint32_t id);
+bool onTop();                                        // one is on the screen: not the chat under it
 bool watching(const ConvKey& k, uint32_t id);        // on the screen, and lit
 }

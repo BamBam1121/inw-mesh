@@ -19,6 +19,7 @@ bool has(const uint8_t* pub, const char* text);
 // of it, `id` whose tap opens that game. It never sends anything.
 bool received(const ContactInfo& from, const char* text, char* say, size_t cap, uint32_t& id);
 void open(const uint8_t* pub, uint32_t id);
+bool onTop();                           // a game is on the screen: not the chat under it
 bool watching(const uint8_t* pub, uint32_t id);      // that game is on the screen, and lit
 int  waiting();                         // games where it is my turn
 

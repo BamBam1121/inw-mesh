@@ -25,6 +25,7 @@
 #include "notify.h"
 #include "matches.h"
 #include "tableview.h"
+#include "tables.h"
 #include "statusbar.h"
 #include "ota.h"
 #include <fcntl.h>
@@ -854,6 +855,7 @@ static void alert(const char* title, const char* text, AlertKind kind, bool sile
 // for ten seconds by the message before, the next one was marked read, that one with it, without
 // a sound.
 static bool inView(const ConvKey& k) {
+  if (match::onTop() || table::onTop()) return false;      // a game lies over the chat
   return g_openConv == k && !dimmer.asleep() && !(nav.top() && nav.top()->isLock());
 }
 
@@ -886,7 +888,7 @@ static void onNodeEvent(NodeEvent e, const void* arg) {
       char text[200];
       if (room) snprintf(text, sizeof(text), "%s: %s", m->sender, m->text);
       else if ((move || board) && *said) strlcpy(text, said, sizeof(text));
-      else if (!match::wordsOf(m->text, text, sizeof(text))) strlcpy(text, m->text, sizeof(text));
+      else if (!match::wordsOf(m->text, text, sizeof(text)) && !table::wordsOf(m->text, text, sizeof(text))) strlcpy(text, m->text, sizeof(text));
       alert(c->name, text, room ? AlertKind::Msg : AlertKind::Dm, mode == NM_SILENT);
       break;
     }

@@ -29,7 +29,7 @@ bool pick(const char* label) {
   words();
   nav.top()->key(label[0]); words();       // on glass the first press or roll only shows the highlight
   for (int i = 0; i < 40; i++) {
-    if (probe::menuRow() == label) { nav.top()->press(); idle(300); return true; }
+    if (probe::menuRow() == label) { nav.top()->press(); idle(600); return true; }
     nav.top()->rotate(1); idle(60); words();
   }
   printf("      no row \"%s\"\n", label);
@@ -55,7 +55,7 @@ std::string line(const Match& m, char flag = 0) { char b[200]; write(m, flag, b,
 Msg read(const std::string& s) { Msg g; if (!parse(s.c_str(), g)) { printf("FAIL  can't read back: %s\n", s.c_str()); bad++; } return g; }
 int games() { int n = 0; for (int i = 0; i < MAX; i++) n += at(i) != nullptr; return n; }
 Match invite(uint32_t id, Kind k, int spot) { Match m; m.id = id; m.b.kind = k; m.me = X; move(m, spot); return m; }
-void col(int c) { nav.top()->key((char)('1' + c)); nav.top()->press(); idle(400); }      // a number key, then Enter
+void col(int c) { idle(520); nav.top()->key((char)('1' + c)); nav.top()->press(); idle(400); }      // a number key, then Enter
 uint32_t seed = 7;
 uint32_t rnd(uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; }
 void fresh() { Preferences p; p.begin("inw-match", false); p.clear(); p.end(); reload(); air.clear(); }
@@ -74,7 +74,7 @@ int matchTest(void (*shotTo)(const char*)) {
   fresh();
 
   // ---- the device invites, from the contact's page; every move by its keys ----
-  app::openContactDetail(tp); idle(300);
+  app::openContactDetail(tp); idle(600);
   ok(pick("play a game"), "a contact's page has \"play a game\"");
   shot("invite");
   ok(pick("Connect Four"), "Connect Four can be picked");
@@ -93,10 +93,10 @@ int matchTest(void (*shotTo)(const char*)) {
   const uint32_t gid = him.id;
   shot("four_sent");
   arrived(); idle(100);
-  nav.top()->press(); idle(300);
+  nav.top()->press(); idle(600);
   ok(air.size() == 1, "pressing on while it is their turn sends nothing");
   shot("four_options");
-  nav.pop(); idle(300);
+  nav.pop(); idle(600);
 
   // He answers 3, 2, 2 while we stack column 4: we win with the fourth.
   static const int HIS[] = {2, 2, 4};
@@ -137,7 +137,7 @@ int matchTest(void (*shotTo)(const char*)) {
   he = invite(0x51, FOUR, 0);
   const std::string first = line(he);
   comes(trail, first);
-  open(tp, 0x51); idle(300);
+  open(tp, 0x51); idle(600);
   ok(!comes(trail, first) && games() == 1, "the same invitation twice is one game");
   col(1);                                           // lost: he never hears it
   ok(comes(trail, line(he, '?'), say) && find(tp, 0x51)->wanted, "he asks again: our move is wanted");
@@ -146,11 +146,11 @@ int matchTest(void (*shotTo)(const char*)) {
   const size_t before = air.size();
   shot("four_wanted");
   ok(air.size() == before, "being asked sends nothing by itself");
-  openMenu(); idle(300); pick("send my last move again");
+  openMenu(); idle(600); pick("send my last move again");
   ok(air.size() == before, "not while the last one is still on its way");
   history.setStatus(air.back().hist, ST_FAILED); idle(200);
   shot("four_failed");
-  openMenu(); idle(300); pick("send my last move again");
+  openMenu(); idle(600); pick("send my last move again");
   ok(air.size() == before + 1 && air.back().text == air[before - 1].text && !find(tp, 0x51)->wanted, "\"send again\" sends the very same");
   ok(hear(he, read(air.back().text)) == MOVED && hear(he, read(air.back().text)) == IGNORED, "he takes it once, the double changes nothing");
   arrived();
@@ -164,7 +164,7 @@ int matchTest(void (*shotTo)(const char*)) {
   ok(!comes(trail, line(skip)) && find(tp, 0x51)->b.n == 5, "a move two ahead of our board is not taken");
   // Our turn done, his lost: we ask, he sends again.
   col(1); hear(he, read(air.back().text)); arrived(); move(he, 5);
-  openMenu(); idle(300); pick("ask for the board again");
+  openMenu(); idle(600); pick("ask for the board again");
   ok(hear(he, read(air.back().text)) == ASKED, "\"ask for the board again\": he sees that his is wanted");
   printf("      %s\n", air.back().text.c_str());
   ok(comes(trail, line(he)) && same(he.b, find(tp, 0x51)->b), "and his answer puts us level");
@@ -176,7 +176,7 @@ int matchTest(void (*shotTo)(const char*)) {
   clear(); reload();
   const Match* back = find(tp, 0x51);
   ok(games() == 2 && back && same(back->b, was.b) && back->me == was.me && back->last == was.last && back->end == OPEN, "both games are there after a restart, as they were");
-  open(tp, 0x51); idle(300); col(6);
+  open(tp, 0x51); idle(600); col(6);
   ok(hear(he, read(air.back().text)) == MOVED && same(he.b, find(tp, 0x51)->b), "and the game goes on");
   arrived();
   clear();
@@ -252,7 +252,7 @@ int matchTest(void (*shotTo)(const char*)) {
   Match hisCopy = mine; move(hisCopy, 0);
   comes(trail, line(hisCopy));
   ok(find(tp, mine.id)->b.n == 2 && find(tp, 0x99)->b.n == 1, "his answer goes to the one it is for");
-  open(tp, 0x99); idle(300); col(2);
+  open(tp, 0x99); idle(600); col(2);
   ok(hear(he, read(air.back().text)) == MOVED && find(tp, mine.id)->b.n == 2, "ours too");
   clear();
 
@@ -262,7 +262,7 @@ int matchTest(void (*shotTo)(const char*)) {
   open(ridge.id.pub_key, 0x500); idle(200);
   nav.top()->menuKey(); idle(200); pick("no thanks");
   ok(air.size() == s0, "saying no asks first");
-  nav.top()->key('y'); idle(300);
+  nav.top()->key('y'); idle(600);
   Match r2 = invite(0x500, THREE, 0);
   ok(air.size() == s0 + 1 && hear(r2, read(air.back().text)) == QUIT && r2.end == THEY_QUIT, "then he is told");
   printf("      %s\n", air.back().text.c_str());
@@ -318,16 +318,16 @@ int matchTest(void (*shotTo)(const char*)) {
   app::openThreadForContact(tp); idle(1500);
   ok(!says("[SQ4"), "the chat shows the words without the board");
   shot("chat");
-  openMenu(); idle(300); shot("chat_menu");
+  openMenu(); idle(600); shot("chat_menu");
   ok(pick("play a game"), "a chat's menu has it");
   shot("with");
   clear();
-  app::openChats(); idle(300); shot("messages"); clear();
-  openGames(); idle(300); pick("With a friend, over the mesh"); shot("list");
+  app::openChats(); idle(600); shot("messages"); clear();
+  openGames(); idle(600); pick("With a friend, over the mesh"); shot("list");
   clear();
 #if BOARD_HAS_TOUCH
   {
-    open(tp, 0x31); idle(300);
+    open(tp, 0x31); idle(600);
     const size_t n = air.size();
     auto tap = [](int x, int y) { TouchEvent e{}; e.type = TouchEvent::Tap; e.x = x; e.y = y; nav.top()->touch(e); idle(400); };
     tap(30, 150);

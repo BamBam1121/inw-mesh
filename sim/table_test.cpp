@@ -44,6 +44,16 @@ int main() {
   // an outsider can't move for them, nor what isn't a move
   { Game g; Msg m; char b[200]; const std::string i = turn(brd::fresh(0), 7); parse(i.c_str(), m); hear(g, m, "A", false); const std::string j = turn(g.s, 7); parse(j.c_str(), m); hear(g, m, "B", false);
     const std::string k = turn(g.s, 7); parse(k.c_str(), m); CHECK(!hear(g, m, "C", false) && !hear(g, m, "B", false) && hear(g, m, "A", false), "sides"); write(g.s, 7, true, true, b, sizeof b); parse(b, m); CHECK(!hear(g, m, "C", false) && hear(g, m, "B", false) && won(g) == brd::X, "giving up"); }
+  // boards from nowhere (the attacks of 31 Dec): an invitation or a game can't be ended or a turn taken with one
+  for (int me = 0; me < 3; me++) {
+    Game g; Msg m; char b[200]; const std::string i = turn(brd::fresh(brd::REVERSI), 9); parse(i.c_str(), m); hear(g, m, "A", me == 0);
+    brd::State w; w.n = 60; for (auto& c : w.c) c = 0; for (int k = 0; k < 64; k++) w.c[k] = brd::O; write(w, 9, false, true, b, sizeof b);
+    CHECK(parse(b, m) && !hear(g, m, "Z", false) && g.s.n == 1, "an invitation ended by a made-up board (%d)", me);
+    const std::string j = turn(g.s, 9); parse(j.c_str(), m); CHECK(hear(g, m, "B", me == 1), "the real answer");
+    if (me < 2) { w.n = me ? 61 : 62; write(w, 9, false, true, b, sizeof b); CHECK(parse(b, m) && !hear(g, m, me ? "A" : "B", false) && g.s.n == 2, "my turn taken (%d)", me);
+      w.n = me ? 5 : 4; if (parse((write(w, 9, false, true, b, sizeof b), b), m)) CHECK(!hear(g, m, me ? "A" : "B", false), "two moves at once (%d)", me); }
+  }
+  { std::string bomb = "["; for (int i = 0; i < 39; i++) bomb += "=000"; Msg m; CHECK(!parse((bomb + "xx").c_str(), m), "marks"); }
   std::vector<std::string> base; for (int g = 0; g < 6; g++) base.push_back(turn(brd::fresh(g), 0xabcdef01));
   int ok = 0; for (int i = 0; i < 3000000; i++) { std::string s = base[i % 6]; for (int k = rand() % 4; k >= 0; k--) s[rand() % s.size()] = (char)(rand() % 255 + 1); Msg m; if (parse(s.c_str(), m)) { ok++; brd::Turn t; t.s = m.s; brd::Step o[brd::MOST]; const int n = steps(t, o); if (n < 0 || n > brd::MOST) CHECK(0, "steps"); if (n) step(t, o[rand() % n]); } }
   printf("played"); for (int g : played) printf(" %d", g); printf(", %d races (%d told they were late), %d messages lost, longest %d, %d spoilt ones still boards\n%s\n", races, lateSeen, lost, (int)longest, ok, bad ? "FAILED" : "all good");

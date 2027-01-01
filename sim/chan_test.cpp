@@ -25,7 +25,7 @@ std::string words() { std::string s; nav.cancelTransition(); probe::heard = &s; 
 bool says(const char* w) { return words().find(w) != std::string::npos; }
 bool pick(const char* label) {
   words(); nav.top()->key(label[0]); words();
-  for (int i = 0; i < 40; i++) { if (probe::menuRow() == label) { nav.top()->press(); idle(300); return true; } nav.top()->rotate(1); idle(60); words(); }
+  for (int i = 0; i < 40; i++) { if (probe::menuRow() == label) { nav.top()->press(); idle(600); return true; } nav.top()->rotate(1); idle(60); words(); }
   printf("      no row \"%s\"\n", label);
   return false;
 }
@@ -68,10 +68,10 @@ int chanTest(void (*shotTo)(const char*)) {
     app::openThreadForChannel(1); idle(1500);
     ok(says("Play") && !says("[SQ"), "the message has a play button and no board text");
     if (g == 0) shot("chat");
-    history.markRead(K); clear(); app::openThreadForChannel(1); idle(600); nav.top()->rotate(-1); idle(100); nav.top()->press(); idle(300);
+    history.markRead(K); clear(); app::openThreadForChannel(1); idle(600); nav.top()->rotate(-1); idle(100); nav.top()->press(); idle(600);
     if (g == 0) shot("menu");
     ok(says("play"), "its menu has play");
-    for (int i = 0; i < 2 && !watching(K, id); i++) { nav.top()->press(); idle(300); }      // on glass the first only shows the highlight
+    for (int i = 0; i < 2 && !watching(K, id); i++) { nav.top()->press(); idle(600); }      // on glass the first only shows the highlight
     ok(watching(K, id), "play opens the game");
     shot((std::string("join_") + tag[g]).c_str());
     size_t n = air.size();
@@ -95,7 +95,7 @@ int chanTest(void (*shotTo)(const char*)) {
     n = air.size(); nav.top()->press(); idle(200); ok(air.size() == n, "nothing more is sent"); clear();
   }
   {   // I ask; two answer at once; the first is who I play; a third only watches
-    app::openThreadForChannel(1); idle(600); openMenu(); idle(300);
+    app::openThreadForChannel(1); idle(600); openMenu(); idle(600);
     ok(pick("play a game"), "the channel's menu has it"); shot("with"); ok(pick("Reversi"), "and the games");
     const size_t n = air.size(); ok(mine() && air.size() == n + 1, "my first move asks the channel"); shot("asked");
     const Msg q = read(air.back()); const std::string same = turn(q.s, q.id);
@@ -117,11 +117,20 @@ int chanTest(void (*shotTo)(const char*)) {
     ok(comes("Kestrel", b).empty(), "others' moves are not told of"); history.markRead(K); app::openThreadForChannel(1); idle(800); ok(says("Watch"), "but can be watched"); shot("watch_chat"); clear();
     ok(comes("Kestrel", "just words [SQR zz]") == "not a game", "words stay words");
   }
+  {   // what was found before the first beta
+    std::string bomb = "["; for (int i = 0; i < 39; i++) bomb += "=000";
+    Msg g; ok(!parse(bomb.c_str(), g) && !parse(("x [SQR 00000001 3=000=000 " + std::string(22, 'A') + "]").c_str(), g), "a text full of marks is no game");
+    app::openThreadForChannel(1); idle(600); openMenu(); idle(600); pick("play a game");
+    nav.top()->key('R'); words(); for (int i = 0; i < 9 && probe::menuRow() != "Reversi"; i++) { nav.top()->rotate(1); idle(60); words(); }
+    const size_t n = air.size(); nav.top()->press(); idle(100); const bool there = onTop(); nav.top()->press(); idle(100);
+    ok(there && onTop() && air.size() == n, "a second press right after picking a game sends nothing");
+    idle(600); nav.top()->press(); idle(100); ok(air.size() == n + 1, "a later one does"); clear(); ok(!onTop(), "and none is on top after leaving");
+  }
 #if BOARD_HAS_TOUCH
   {
     const std::string inv = turn(brd::fresh(brd::REVERSI), 0xb00); comes("Ridge Runner", inv);
     history.markRead(K); app::openThreadForChannel(1); idle(1500);
-    auto tap = [](int x, int y) { TouchEvent e{}; e.type = TouchEvent::Tap; e.x = x; e.y = y; nav.top()->touch(e); idle(300); };
+    auto tap = [](int x, int y) { TouchEvent e{}; e.type = TouchEvent::Tap; e.x = x; e.y = y; nav.top()->touch(e); idle(600); };
     shot("before_tap"); tap(40, L::H - 60); shot("first_tap"); printf("      depth %d\n", nav.depth());
     for (int y = L::H - 60; y > L::BODY_Y && !watching(K, 0xb00); y -= 8) { tap(40, y); if (!watching(K, 0xb00) && nav.depth() > 2) { nav.pop(); idle(200); } }
     ok(watching(K, 0xb00), "a finger on the button opens it");

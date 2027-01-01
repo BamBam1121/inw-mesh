@@ -207,6 +207,7 @@ public:
     return true;
   }
   void press() override {
+    if (early()) return;
     const Match* m = now();
     if (m && myTurn(*m)) playAt(_at); else menuKey();
   }
@@ -231,6 +232,7 @@ public:
   // A tap picks a place, the next one there plays it: a move can't be taken back.
   bool touch(const TouchEvent& e) override {
     if (e.type != TouchEvent::Tap || e.y < TOP) return false;
+    if (early()) return true;
     const Match* m = now();
     if (!m) return false;
     if (e.x >= PX - 4) { if (e.y >= BTN_Y - 6) menuKey(); return true; }
@@ -263,6 +265,8 @@ private:
   static constexpr int PX = X4 + 7 * C4 + 10, PW = W - PX - 6, BTN_Y = H - 34;
   static constexpr uint16_t FALL = 300;
 
+  bool early() const { return millis() - _born < 500; }      // a press too many in the menu before is not a move
+  const uint32_t _born = millis();
   const Match* now() const { return _id ? find(_pub, _id) : &_new; }
   void aim() {                                      // the hand starts at a place that is free, near the middle
     _armed = false;
@@ -416,6 +420,7 @@ private:
   bool _armed = false, _lost = false;
 };
 
+bool onTop() { return s_view && nav.top() == s_view; }
 bool watching(const uint8_t* pub, uint32_t id) { return s_view && nav.top() == s_view && s_view->is(pub, id) && !dimmer.asleep(); }
 void open(const uint8_t* pub, uint32_t id) { if (find(pub, id) && !(s_view && nav.top() == s_view && s_view->is(pub, id))) nav.push(new MatchView(pub, id)); }
 bool has(const uint8_t* pub, const char* text) { Msg g; return parse(text, g) && find(pub, g.id); }

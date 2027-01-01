@@ -16,7 +16,7 @@ using namespace brd;
 // ---- a game, read from its chat ---------------------------------------------------------------
 struct Seen { ConvKey k; uint32_t id = 0, upTo = 0, used = 0, last = 0, mine = 0; Game g; };     // last, mine: messages
 static Seen* s_seen = nullptr;
-static constexpr int KEEP = 8, LOOK = 400;
+static constexpr int KEEP = 24;
 
 static const Seen* look(const ConvKey& k, uint32_t id) {
   static uint32_t clock = 0;
@@ -27,15 +27,12 @@ static const Seen* look(const ConvKey& k, uint32_t id) {
   for (int i = 0; i < KEEP; i++) if (s_seen[i].id == id && s_seen[i].k == k) { s = &s_seen[i]; break; }
   if (s && s->upTo == upTo) { s->used = ++clock; return s; }
   if (!s) { s = s_seen; for (int i = 1; i < KEEP; i++) if (s_seen[i].used < s->used) s = &s_seen[i]; }
-  uint32_t* ids = (uint32_t*)ps_malloc(LOOK * sizeof(uint32_t));
-  if (!ids) return nullptr;
   *s = Seen();
   s->k = k; s->id = id; s->upTo = upTo; s->used = ++clock;
-  const int n = history.collect(k, ids, LOOK);
-  for (int i = 0; i < n; i++) {
-    const HistMsg* h = history.find(ids[i]);
+  for (int i = 0; i < history.size(); i++) {
+    const HistMsg* h = history.at(i);
     Msg m;
-    if (!h || !parse(h->text, m) || m.id != id) continue;
+    if (!(h->conv == k) || !parse(h->text, m) || m.id != id) continue;
     const bool out = h->flags & HF_OUT;
     char who[24];
     strlcpy(who, h->sender, sizeof(who));
@@ -45,10 +42,11 @@ static const Seen* look(const ConvKey& k, uint32_t id) {
       if (!e) continue;
       snprintf(who, sizeof(who), "%.*s", (int)min<size_t>(e - h->text, sizeof(who) - 1), h->text);
     }
+    if (char* c = strstr(who, ": ")) *c = 0;         // as the others split it
+    if (!who[0]) continue;                           // a seat without a name would be anyone's
     if (hear(s->g, m, who, out)) s->last = h->id;
     if (out) s->mine = h->id;
   }
-  free(ids);
   return s->g.id ? s : nullptr;
 }
 static bool ofMatches(const HistMsg& m, const Msg& g) { return m.conv.type == CONV_CONTACT && g.s.game >= FOUR; }
@@ -82,7 +80,7 @@ static TableView* s_view = nullptr;
 
 class TableView : public View {
 public:
-  TableView(const ConvKey& k, uint32_t id) : _k(k), _id(id) { s_view = this; refresh(); }
+  TableView(const ConvKey& k, uint32_t id) : _k(k), _id(id) { s_view = this; refresh(); }      // _born: a press too many in the menu before is not a move
   TableView(const ConvKey& k, Game g, uint8_t kind) : _k(k), _g(g) { _g.s = brd::fresh(kind); _g.me = X; s_view = this; restart(); }
   ~TableView() override { if (s_view == this) s_view = nullptr; }
   bool is(const ConvKey& k, uint32_t id) const { return _id == id && _k == k; }
@@ -103,6 +101,7 @@ public:
     return true;
   }
   void press() override {
+    if (early()) return;
     if (!_n) { menuKey(); return; }
     for (int i = 0; i < _n; i++) if (_o[i].to == _at && _o[i].from == _from) { play(_o[i]); return; }
     nav.toast(_g.s.game == FIVE ? "that one is taken" : "pick a move first");
@@ -125,6 +124,7 @@ public:
   // Checkers: the piece, then where to. The others: a place, then it again. A move can't be taken back.
   bool touch(const TouchEvent& e) override {
     if (e.type != TouchEvent::Tap || e.y < TOP) return false;
+    if (early()) return true;
     if (e.x >= PX - 4) { if (e.y >= BTN_Y - 6) menuKey(); return true; }
     if (!_n) return true;
     if (_o[0].to == PASS) { press(); return true; }
@@ -160,6 +160,9 @@ private:
   static constexpr int TOP = L::BODY_Y, W = L::W, H = L::H;
   static constexpr int SIDE = H - TOP - 8, PX = SIDE + 16, PW = W - PX - 6, BTN_Y = H - 34;
   struct Box { int x, y, w, h; };
+
+  bool early() const { return millis() - _born < 500; }
+  const uint32_t _born = millis();
 
   // The game again, when the chat has more of it. My half-made turn stays unless the board is another.
   void refresh() {
@@ -333,6 +336,7 @@ private:
   bool _armed = false;
 };
 
+bool onTop() { return s_view && nav.top() == s_view; }
 bool watching(const ConvKey& k, uint32_t id) { return s_view && nav.top() == s_view && s_view->is(k, id) && !dimmer.asleep(); }
 void open(const ConvKey& k, uint32_t id) { if (look(k, id) && !(s_view && nav.top() == s_view && s_view->is(k, id))) nav.push(new TableView(k, id)); }
 
@@ -349,7 +353,7 @@ bool openFrom(const HistMsg& m) {
 }
 bool button(const HistMsg& m, char* label, size_t cap) {
   Msg g;
-  if (!parse(m.text, g)) return false;
+  if ((m.flags & HF_ROOM) || !parse(m.text, g)) return false;      // not in a room: nothing can be sent there as a move
   if (ofMatches(m, g)) {
     ContactInfo* c = g_node ? g_node->contactByPrefix(m.conv.id, 6) : nullptr;
     const match::Match* x = c ? match::find(c->id.pub_key, g.id) : nullptr;

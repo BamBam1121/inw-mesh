@@ -1417,9 +1417,11 @@ private:
     e.mention = c && c->mention;
     if (m) {
       const bool out = m->flags & HF_OUT;
-      if (out) snprintf(e.preview, sizeof(e.preview), "you: %s", m->text);
-      else if (k.type == CONV_CHANNEL || (m->flags & HF_ROOM)) snprintf(e.preview, sizeof(e.preview), "%s: %s", m->sender, m->text);
-      else strlcpy(e.preview, m->text, sizeof(e.preview));
+      char words[160];
+      const char* said = shownText(*m, words, sizeof(words));
+      if (out) snprintf(e.preview, sizeof(e.preview), "you: %s", said);
+      else if (k.type == CONV_CHANNEL || (m->flags & HF_ROOM)) snprintf(e.preview, sizeof(e.preview), "%s: %s", m->sender, said);
+      else strlcpy(e.preview, said, sizeof(e.preview));
     } else {
       strlcpy(e.preview, chanIdx >= 0 ? "no messages yet" : "", sizeof(e.preview));
     }

@@ -749,6 +749,7 @@ void wipeNow(uint8_t level, void (*progress)(int done, int total)) {
   } else {
     if (p.begin("inw-keep", false)) { p.remove("ch"); p.end(); }        // the channels' safety copy
     if (p.begin("inw-notify", false)) { p.clear(); p.end(); }            // rules for chats that are gone
+    if (p.begin("inw-match", false)) { p.clear(); p.end(); }             // games with contacts that are gone
     if (p.begin("inw-field", false)) { p.remove("sosch"); p.remove("sossec"); p.end(); }     // the SOS channel was one of them
   }
   // Last, so a wipe cut short by the power is simply done again on the next start.

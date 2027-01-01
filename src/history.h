@@ -143,8 +143,9 @@ public:
   uint32_t gen = 1;             // bumps on any change, for views to redraw
   uint16_t size() const { return _count; }
 
+  HistMsg* at(uint16_t i) { return &_ring[(_head + CAP - _count + i) % CAP]; } // i: 0 oldest, to size() - 1
+
 private:
-  HistMsg* at(uint16_t i) { return &_ring[(_head + CAP - _count + i) % CAP]; } // i: 0 oldest
   void appendRecord(char kind, const void* data, size_t len);
   void writeStatus(const HistMsg& m);
   void loadLog();
