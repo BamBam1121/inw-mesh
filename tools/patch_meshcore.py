@@ -646,6 +646,48 @@ def patch_mesh(src):
     return src
 
 
+def patch_ble_name(src):
+    """Refresh the advertised name without rebuilding the BLE service or dropping a bond."""
+    def once(old, new):
+        nonlocal src
+        if src.count(old) != 1:
+            raise SystemExit("patch_meshcore.py: SerialBLEInterface changed upstream: " + old[:50])
+        src = src.replace(old, new)
+
+    once('#include "SerialBLEInterface.h"\n',
+         '#include <helpers/esp32/SerialBLEInterface.h>\n'
+         '#include <esp_gap_ble_api.h>\n'
+         'extern const char* inwBleNodeName();\n'
+         '\n'
+         'static char inwBleName[32+16];\n'
+         'static bool inwSyncBleName() {\n'
+         '  char name[sizeof(inwBleName)];\n'
+         '  snprintf(name, sizeof(name), "%s%s", BLE_NAME_PREFIX, inwBleNodeName());\n'
+         '  if (strcmp(name, inwBleName) == 0) return false;\n'
+         '  if (esp_ble_gap_set_device_name(name) != ESP_OK) return false;\n'
+         '  strlcpy(inwBleName, name, sizeof(inwBleName));\n'
+         '  return true;\n'
+         '}\n')
+    once('  BLEDevice::init(dev_name);\n',
+         '  BLEDevice::init(dev_name);\n'
+         '  strlcpy(inwBleName, dev_name, sizeof(inwBleName));\n')
+    # A rename while BLE was off takes effect on the next enable, before the advert.
+    once('  // Start the service\n  pService->start();\n',
+         '  // Start the service\n  pService->start();\n'
+         '  if (pServer->getConnectedCount() == 0) inwSyncBleName();\n')
+    # Use the actual GATT connection count, including phones still pairing.
+    # Let the existing delayed restart handle disconnects; otherwise refresh now.
+    once('  if (adv_restart_time && millis() >= adv_restart_time) {\n',
+         '  if (_isEnabled && !deviceConnected && pServer->getConnectedCount() == 0 && inwSyncBleName()) {\n'
+         '    if (!adv_restart_time) {\n'
+         '      pServer->getAdvertising()->stop();\n'
+         '      pServer->getAdvertising()->start();\n'
+         '    }\n'
+         '  }\n\n'
+         '  if (adv_restart_time && millis() >= adv_restart_time) {\n')
+    return src
+
+
 def make_middleware(fname, fn):
     def middleware(env, node):
         src_path = node.srcnode().get_abspath()
@@ -666,3 +708,4 @@ env.AddBuildMiddleware(make_middleware("MyMesh.cpp", patch_mymesh), "*/companion
 env.AddBuildMiddleware(make_middleware("RadioLibWrappers.cpp", patch_radiolib_wrappers), "*/radiolib/RadioLibWrappers.cpp")  # noqa: F821
 env.AddBuildMiddleware(make_middleware("BaseChatMesh.cpp", patch_basechatmesh), "*/helpers/BaseChatMesh.cpp")  # noqa: F821
 env.AddBuildMiddleware(make_middleware("Mesh.cpp", lambda src: patch_mesh_keys(patch_mesh(src))), "*/MeshCore/src/Mesh.cpp")  # noqa: F821
+env.AddBuildMiddleware(make_middleware("SerialBLEInterface.cpp", patch_ble_name), "*/helpers/esp32/SerialBLEInterface.cpp")  # noqa: F821
